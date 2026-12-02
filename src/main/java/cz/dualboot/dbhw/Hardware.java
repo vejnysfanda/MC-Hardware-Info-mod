@@ -8,7 +8,7 @@ import java.util.*;
 import java.util.stream.Stream;
 import com.sun.management.OperatingSystemMXBean;
 
-/** Hardware sampler using JVM metrics and explicitly selected OS interfaces. */
+/** JVM and platform hardware sampler; optional desktop-only hardware library. */
 final class Hardware {
     static final String NA = "N/A";
     static final List<String> SECTIONS = List.of("cpu", "gpu", "ram", "storage", "motherboard", "device", "os", "java", "network", "temp", "uptime", "performance", "battery");
@@ -32,6 +32,78 @@ final class Hardware {
     static String prop(String key) { if(!Files.isExecutable(Path.of("/system/bin/getprop")))return ""; Process p=null;try{p=new ProcessBuilder("/system/bin/getprop",key).redirectErrorStream(true).start();if(p.waitFor(350,java.util.concurrent.TimeUnit.MILLISECONDS))return new String(p.getInputStream().readNBytes(1024),java.nio.charset.StandardCharsets.UTF_8).trim();}catch(InterruptedException e){Thread.currentThread().interrupt();}catch(IOException|RuntimeException ignored){}finally{if(p!=null&&p.isAlive())p.destroyForcibly();}return ""; }
     static Map<String,String> section(Map<String,Map<String,String>> all,String key) {Map<String,String> m=new LinkedHashMap<>();all.put(key,m);return m;}
     static void put(Map<String,String> m,String k,Object v){m.put(k,str(v));}
+
+    // Never initialize the optional native hardware library on Android/Termux.
+    // Keep its use limited to CPU, memory, graphics and sensors on desktop hosts.
+    private static final boolean ANDROID=System.getProperty("os.name","").toLowerCase(Locale.ROOT).contains("android")
+            ||Files.isExecutable(Path.of("/system/bin/getprop"))
+            ||Files.isDirectory(Path.of("/system"))
+            ||System.getenv("TERMUX_VERSION")!=null
+            ||System.getenv("TERMUX_APP_PID")!=null
+            ||System.getProperty("java.vendor","").toLowerCase(Locale.ROOT).contains("termux")
+            ||System.getenv().getOrDefault("PREFIX","").contains("com.termux");
+    private Object desktopHardware;
+    private boolean desktopAttempted;
+    private Object desktopHardware(){
+        if(desktopAttempted||ANDROID)return desktopHardware;
+        desktopAttempted=true;
+        try{
+            Object info=Class.forName("oshi.SystemInfo").getConstructor().newInstance();
+            desktopHardware=call(info,"getHardware");
+        }catch(ReflectiveOperationException|RuntimeException|LinkageError ignored){}
+        return desktopHardware;
+    }
+    private static long number(Object o){return o instanceof Number n?n.longValue():-1;}
+    private static List<?> objects(Object o){return o instanceof List<?> l?l:List.of();}
+    private static String positiveNumber(Object o){long n=number(o);return n>0?Long.toString(n):NA;}
+    static String linkLabel(boolean wifi,boolean ethernet){
+        return wifi?(ethernet?"Wi-Fi + Ethernet":"Wi-Fi"):(ethernet?"Ethernet":NA);
+    }
+    // Read link state and physical medium only. No addresses, route table or Wi-Fi configuration.
+    static String linuxLinkType(Path root){
+        boolean wifi=false,ethernet=false;
+        Set<Path> candidates=new LinkedHashSet<>(paths(root.toString()));
+        // Some Android builds deny directory listing even if a known link path can be read.
+        candidates.add(root.resolve("wlan0"));candidates.add(root.resolve("eth0"));
+        for(Path p:candidates){
+            String name=p.getFileName().toString();
+            if(!read(p+"/operstate").equals("up")&&!read(p+"/carrier").equals("1"))continue;
+            boolean wireless=Files.isDirectory(p.resolve("wireless"))||Files.exists(p.resolve("phy80211"))
+                    ||name.matches("(wlan|wlp|wlo|wlx|wifi)[a-zA-Z0-9._-]*");
+            if(wireless){wifi=true;continue;}
+            if(read(p+"/type").equals("1")&&Files.exists(p.resolve("device")))ethernet=true;
+        }
+        return linkLabel(wifi,ethernet);
+    }
+    private long lastWindowsLink;
+    private String windowsLink=NA;
+    private String windowsLinkType(){
+        long now=System.nanoTime();
+        if(lastWindowsLink!=0&&now-lastWindowsLink<java.util.concurrent.TimeUnit.SECONDS.toNanos(60))return windowsLink;
+        lastWindowsLink=now;windowsLink=NA;
+        String script="""
+            $ErrorActionPreference='Stop'
+            $wifi=$false;$ethernet=$false
+            $rows=Get-CimInstance -Namespace root/StandardCimv2 -Query 'SELECT NdisPhysicalMedium,InterfaceType,MediaConnectState,HardwareInterface FROM MSFT_NetAdapter WHERE HardwareInterface = TRUE AND MediaConnectState = 1'
+            foreach($row in $rows){
+              if($row.NdisPhysicalMedium -in 1,9 -or $row.InterfaceType -eq 71){$wifi=$true}
+              elseif($row.NdisPhysicalMedium -eq 14 -or $row.InterfaceType -eq 6){$ethernet=$true}
+            }
+            if($wifi -and $ethernet){'Wi-Fi + Ethernet'}elseif($wifi){'Wi-Fi'}elseif($ethernet){'Ethernet'}else{'N/A'}
+            """;
+        Process p=null;
+        try{
+            p=new ProcessBuilder("powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-Command",script)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            if(p.waitFor(5,java.util.concurrent.TimeUnit.SECONDS)&&p.exitValue()==0){
+                String v=new String(p.getInputStream().readNBytes(256),java.nio.charset.StandardCharsets.UTF_8).trim();
+                if(Set.of("Wi-Fi","Ethernet","Wi-Fi + Ethernet").contains(v))windowsLink=v;
+            }
+        }catch(InterruptedException e){Thread.currentThread().interrupt();}
+        catch(IOException|RuntimeException ignored){}
+        finally{if(p!=null&&p.isAlive())p.destroyForcibly();}
+        return windowsLink;
+    }
 
     private static final boolean WINDOWS=System.getProperty("os.name","").toLowerCase(Locale.ROOT).startsWith("windows");
     private Map<String,String> windows;
@@ -137,6 +209,9 @@ final class Hardware {
         Map<String,Map<String,String>> all=new LinkedHashMap<>();
         var bean=ManagementFactory.getOperatingSystemMXBean(); var ext=bean instanceof OperatingSystemMXBean x?x:null;
         var win=windowsInventory();
+        Object hal=desktopHardware();
+        Object processor=call(hal,"getProcessor"),identifier=call(processor,"getProcessorIdentifier");
+        Object memory=call(hal,"getMemory");
         double cpu=-1;
         long total=-1,free=-1;
         if(ext!=null){
@@ -145,30 +220,46 @@ final class Hardware {
         }
         cpu=cpu>=0&&cpu<=1?cpu*100:-1;
         // Prefer a consistent memory source; keep JVM/container-visible limits when available.
-        if(total<=0||free<0||free>total){
-            String meminfo=read("/proc/meminfo");
-            total=meminfoBytes(meminfo,"MemTotal");
-            free=meminfoBytes(meminfo,"MemAvailable");
+        // MemAvailable includes reclaimable cache; prefer it on unrestricted Linux.
+        String meminfo=read("/proc/meminfo");
+        long procTotal=meminfoBytes(meminfo,"MemTotal"),procAvailable=meminfoBytes(meminfo,"MemAvailable");
+        if(procTotal>0&&procAvailable>=0&&procAvailable<=procTotal&&(total<=0||procTotal<=total)){
+            total=procTotal;free=procAvailable;
         }
+        if(total<=0||free<0||free>total){
+            total=number(call(memory,"getTotal"));free=number(call(memory,"getAvailable"));
+        }
+        // On restricted Android, the JVM may report free pages, not reclaimable memory.
+        // Do not label that as available or infer RAM pressure from it.
+        if(ANDROID&&!(procTotal>0&&procAvailable>=0&&procAvailable<=procTotal&&total==procTotal))free=-1;
         double ram=total>0&&free>=0&&free<=total?100.0*(total-free)/total:-1;
         var m=section(all,"cpu");
         String cpuinfo=read("/proc/cpuinfo");
         put(m,"Model",first(prop("ro.soc.model"),read("/sys/devices/soc0/soc_id"),
-                field(cpuinfo,"Hardware"),win.get("cpu.model"),field(cpuinfo,"model name","Processor"),
+                field(cpuinfo,"Hardware"),call(identifier,"getName"),win.get("cpu.model"),field(cpuinfo,"model name","Processor"),
                 System.getenv("PROCESSOR_IDENTIFIER")));
         put(m,"Architecture",System.getProperty("os.arch"));
         int physical=physicalCores();
-        put(m,"Physical cores",physical>0?Integer.toString(physical):first(win.get("cpu.physical")));
+        put(m,"Physical cores",physical>0?Integer.toString(physical):first(positiveNumber(call(processor,"getPhysicalProcessorCount")),win.get("cpu.physical")));
         List<String> cores=coreUsage();
-        put(m,"Logical CPUs (OS)",!cores.isEmpty()?Integer.toString(cores.size()):first(win.get("cpu.logical")));
+        put(m,"Logical CPUs (OS)",!cores.isEmpty()?Integer.toString(cores.size()):first(positiveNumber(call(processor,"getLogicalProcessorCount")),win.get("cpu.logical")));
         put(m,"CPUs available to JVM",Runtime.getRuntime().availableProcessors());
-        long khz=maxFrequencyKHz(),mhz=parse(win.getOrDefault("cpu.mhz",""));
-        put(m,"Maximum frequency",dec(khz>0?khz/1e6:mhz>0?mhz/1e3:-1," GHz"));
+        long khz=maxFrequencyKHz(),mhz=parse(win.getOrDefault("cpu.mhz","")),hz=number(call(processor,"getMaxFreq"));
+        put(m,"Maximum frequency",dec(khz>0?khz/1e6:hz>0?hz/1e9:mhz>0?mhz/1e3:-1," GHz"));
         put(m,"CPU load",pct(cpu));
         for(int i=0;i<Math.min(cores.size(),128);i++)put(m,"Core "+i,cores.get(i));
         m=section(all,"gpu");
         int i=0;
-        for(int n=1;n<=8;n++){
+        for(Object gpu:objects(call(hal,"getGraphicsCards"))){
+            String name=str(call(gpu,"getName"));
+            if(name.equals(NA))continue;
+            if(++i>32)break;
+            put(m,"GPU "+i,name);
+            long vram=number(call(gpu,"getVRam"));
+            put(m,"VRAM "+i,bytes(vram>0?vram:-1));
+            put(m,"Driver / version "+i,call(gpu,"getVersionInfo"));
+        }
+        if(i==0)for(int n=1;n<=8;n++){
             if(!win.containsKey("gpu."+n))continue;
             i++;put(m,"GPU "+i,win.get("gpu."+n));put(m,"Driver / version "+i,win.get("driver."+n));
         }
@@ -179,7 +270,8 @@ final class Hardware {
             String vendor=read(p+"/device/vendor"),device=read(p+"/device/device");
             if(name.equals(NA)&&!vendor.isBlank()&&!device.isBlank())name="PCI "+vendor+":"+device;
             put(m,"GPU "+i,name);
-            put(m,"VRAM "+i,bytes(parse(read(p+"/device/mem_info_vram_total"))));
+            long vram=parse(read(p+"/device/mem_info_vram_total"));
+            put(m,"VRAM "+i,bytes(vram>0?vram:-1));
             try{put(m,"Driver "+i,Files.readSymbolicLink(Path.of(p+"/device/driver")).getFileName());}
             catch(IOException|RuntimeException ex){put(m,"Driver "+i,NA);}
         }
@@ -219,15 +311,8 @@ final class Hardware {
         put(m,"Vendor",System.getProperty("java.vendor"));
         put(m,"Heap used",bytes(rt.totalMemory()-rt.freeMemory()));
         put(m,"Heap committed",bytes(rt.totalMemory()));put(m,"Heap maximum",bytes(rt.maxMemory()));
-        m=section(all,"network");i=0;
-        // Read only explicitly allowed sysfs files. No address, SSID, or interface enumeration API.
-        for(Path p:paths("/sys/class/net")){
-            if(++i>32)break;
-            long speed=parse(read(p+"/speed"));
-            put(m,"Interface "+i,p.getFileName()+" / "+dec(speed>0?speed:-1," Mbps link"));
-            put(m,"Traffic "+i,bytes(parse(read(p+"/statistics/rx_bytes")))+" received / "+bytes(parse(read(p+"/statistics/tx_bytes")))+" sent (cumulative)");
-        }
-        if(i==0)put(m,"Interfaces",NA);
+        m=section(all,"network");
+        put(m,"Connection type",WINDOWS?windowsLinkType():linuxLinkType(Path.of("/sys/class/net")));
         m=section(all,"temp");i=0;boolean cpuSensor=false;
         for(Path p:paths("/sys/class/thermal")){
             if(!p.getFileName().toString().startsWith("thermal_zone"))continue;
@@ -240,7 +325,7 @@ final class Hardware {
                 }
             }
         }
-        if(!cpuSensor)put(m,"CPU temperature",NA);
+        if(!cpuSensor){double temp=dbl(call(call(hal,"getSensors"),"getCpuTemperature"));put(m,"CPU temperature",temp>0&&temp<200?dec(temp," °C"):NA);}
         m=section(all,"uptime");
         long up=-1,boot=parse(win.getOrDefault("os.boot",""));
         if(boot>0)up=Math.max(0,Instant.now().getEpochSecond()-boot);

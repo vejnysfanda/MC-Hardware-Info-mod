@@ -2,7 +2,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE) [![Alpha release](https://img.shields.io/github/v/release/vejnysfanda/MC-Hardware-Info-mod?include_prereleases)](https://github.com/vejnysfanda/MC-Hardware-Info-mod/releases)
 
-**0.1.0-alpha.2 · Fabric · Minecraft Java 26.2 · dedicated server**
+**0.1.0-alpha.3 · Fabric · Minecraft Java 26.2 · dedicated server**
 
 Server-side hardware diagnostics. Players do not need a mod. Reads the server's visible hardware, not the client's. No external telemetry and no new listening port.
 
@@ -10,21 +10,23 @@ Server-side hardware diagnostics. Players do not need a mod. Reads the server's 
 
 ### GitHub Actions (recommended)
 1. Open **Actions → Build DBHW → Run workflow** (pushes also trigger the workflow).
-2. Once green, download artifact `DBHW-Fabric-26.2`, extract it, and use `dualboot-hardware-info-0.1.0-alpha.2.jar` (not the `-sources.jar`).
+2. Once green, download artifact `DBHW-Fabric-26.2`, extract it, and use `dualboot-hardware-info-0.1.0-alpha.3.jar` (not the `-sources.jar`).
 3. Stop your Minecraft 26.2 Fabric server, put the JAR in `mods/`, keep Fabric API installed, start the server. Use Java 25.
 4. Run `/hw`, `/hw CPU`, `/hw help` and (as operator) `/hw all`, `/hw html`.
 
 ### Local build
 Install JDK 25 and Gradle 9.5.1, then in the project directory run `gradle build`. Output in `build/libs/`. Gradle wrapper is not bundled; optionally generate it with `gradle wrapper --gradle-version 9.5.1`. Build requires network access to Minecraft/Fabric/Maven repositories.
 
-Versions: Minecraft 26.2, Fabric Loader 0.19.3, Fabric API 0.155.2+26.2, Loom 1.17.2, Gradle 9.5.1. DBHW does not load or invoke OSHI. It uses standard JVM metrics, Linux/Android `/proc`, selected `/sys` files and Android `getprop`. Windows hardware inventory uses a bounded, one-time local PowerShell/CIM query with explicitly selected fields. Minecraft itself may still ship/use OSHI; DBHW does not modify Minecraft's dependencies.
+Versions: Minecraft 26.2, Fabric Loader 0.19.3, Fabric API 0.155.2+26.2, Loom 1.17.2, Gradle 9.5.1. DBHW optionally reuses Minecraft's bundled OSHI for selected desktop CPU, memory, GPU and temperature queries; no additional native library is bundled. DBHW never initializes OSHI on Android/Termux. JVM metrics, Linux/Android `/proc`, selected `/sys` files, Android `getprop` and bounded local Windows CIM queries provide fallbacks. Network type is detected separately and never via OSHI. Minecraft and other mods may make their own queries.
 
-## Changes in alpha 2
+## Changes in alpha 3
 
-- Removed all OSHI calls from DBHW, including reflective initialization.
-- Replaced hardware inventory with platform-specific, non-identifying sources and JVM metrics.
-- Eliminated the DBHW network adapter enumeration path that triggered `SIOCGIFHWADDR` errors on Android; Minecraft or other mods may still make their own calls.
-- Added a source guard against reintroducing OSHI or address-enumeration APIs.
+- Restored optional desktop OSHI hardware queries for CPU, RAM, GPU and temperature only.
+- Android/Termux stays on native-file/JVM fallbacks to avoid permission errors.
+- Network section contains exactly one field, Connection type: Wi-Fi, Ethernet, Wi-Fi + Ethernet, or N/A. No addresses, SSID, interface names, speeds or traffic counters are included. Linux reads link state and physical medium only; Windows requests selected CIM medium/status properties at most once per minute. Active physical links are not proof of the route used by Minecraft.
+- Prefer MemAvailable when it is readable and consistent with JVM-visible memory; avoid claiming nearly full RAM from free-page counts on restricted Android.
+- Treat zero reported VRAM as unknown.
+- Added tests for allowed network output, disconnected/unknown links, virtual adapters, and public report exclusion. CI checks for prohibited address APIs.
 
 ## Commands
 
@@ -52,13 +54,13 @@ Public HTML is accessible to anyone who can reach the map URL, not only Minecraf
 
 ## Status / limitations
 
-- Experimental alpha. Alpha 1 compiled successfully in GitHub Actions. Alpha 2 removes all DBHW calls to OSHI. Alpha 2 build, in-game behavior and phone compatibility require verification; the release workflow publishes binaries only after build and smoke tests pass.
-- Windows x64, Linux x64/ARM64 and Android/Termux ARM64 are intended targets, not verified compatibility claims. Missing/restricted data is `N/A`. Android may deny access to some `/proc` and `/sys` paths without root; DBHW does not attempt to bypass restrictions. Linux GPU names may be PCI identifiers rather than marketing names. Windows CIM inventory is cached after its first attempt; Windows GPU VRAM, per-core load, temperatures, battery and network counters are not implemented in this alpha. macOS is limited to JVM/filesystem metrics.
-- Hardware is sampled off the Minecraft tick thread. TPS is a measured tick count over at least five seconds; MSPT comes from the game if its getter is available. The first sample may lack performance data. Network reports cumulative traffic and link speed from explicitly selected Linux/Android sysfs files only. It never uses network interface enumeration, requests MAC addresses, IP addresses, BSSIDs, SSIDs, or reads Wi-Fi configuration. On Windows and other systems without these files the network section is N/A. JVM RAM is separate from system-visible RAM. No historical persistence; graphs reset on restart.
+- Experimental alpha. Alpha 1 compiled successfully and was tested by the project owner on Android ARM64. Alpha 3 build and runtime compatibility require verification; release workflow publishes binaries only after build and smoke tests pass.
+- Windows x64, Linux x64/ARM64 and Android/Termux ARM64 are intended targets; each new version needs runtime testing. Missing/restricted data is N/A. Android may deny access to system files without root; DBHW does not bypass restrictions. Linux GPU names may be PCI identifiers. Windows CIM inventory is cached after its first attempt; per-core load and battery are still unavailable on Windows. macOS may use selected desktop hardware queries but network type is N/A.
+- Hardware is sampled off the Minecraft tick thread. TPS is a measured tick count over at least five seconds; MSPT comes from the game if its getter is available. The first sample may lack performance data. Network reports only active Wi-Fi/Ethernet link types; DBHW does not explicitly request MAC/IP addresses, BSSID, SSID, routing tables or Wi-Fi configuration. Linux/Android reads only link status and type; Windows queries only selected medium/status properties via local CIM. If unavailable, the value is N/A. Underlying OS/library implementations and other Minecraft components are outside DBHW's control. JVM RAM is separate from system-visible RAM. No historical persistence; graphs reset on restart.
 - No separate web service, no auto-upload of hardware data. GitHub Releases contains pre-releases; an installable JAR is attached only after the release build and smoke test succeed.
 
 ## Smoke tests
-Run `bash tests/smoke.sh` with JDK 21+ (Linux/macOS or Git Bash). Exercises collector, HTML rendering, HTML escaping, public section filtering, and report writes without Minecraft. GitHub Actions also runs this test.
+Run `bash tests/smoke.sh` with JDK 21+ (Linux/macOS or Git Bash). Exercises collector, network type fixtures, HTML rendering, HTML escaping, public section filtering, and report writes without Minecraft. Optional desktop OSHI runtime integration needs an actual Minecraft server test. GitHub Actions also runs this test.
 
 References: https://fabricmc.net/2026/06/15/262.html ; https://github.com/FabricMC/fabric-example-mod/tree/26.2 ; https://github.com/jpenilla/squaremap/wiki/Default-config.yml
 
