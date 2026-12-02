@@ -1,4 +1,4 @@
-name: Publish DBHW alpha 0.1.0-alpha.1
+name: Publish DBHW alpha 0.1.0-alpha.2
 on:
   push:
     branches: [main]
@@ -7,43 +7,19 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: dbhw-release-0.1.0-alpha.1
+  group: dbhw-release-0.1.0-alpha.2
   cancel-in-progress: false
 env:
-  TAG: v0.1.0-alpha.1
+  TAG: v0.1.0-alpha.2
 jobs:
-  source-release:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Create alpha source pre-release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release already exists; keeping its original tag."
-          else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "DBHW 0.1.0-alpha.1 | Fabric 26.2" \
-              --notes "First experimental alpha of Dualboot Hardware Info. Server-side hardware commands (/hw, /hw cpu, /hw gpu, /hw ram and more), HTML reports and optional Squaremap integration. Minecraft Java 26.2, Fabric API, Java 25. Licensed GPL-3.0-only. Source is available below. An installable JAR will be attached only if the release build and smoke test succeed. In-game and device compatibility have not yet been verified."
-          fi
-          target="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)"
-          if [ "$target" != "$GITHUB_SHA" ]; then
-            echo "The existing release tag points elsewhere; refusing to attach mismatched binaries." >&2
-            exit 1
-          fi
   build:
-    needs: source-release
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - run: grep -qx 'version=0.1.0-alpha.2' gradle.properties
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -58,7 +34,7 @@ jobs:
           name: dbhw-alpha-release-jars
           path: build/libs/*.jar
           if-no-files-found: error
-  attach-jars:
+  publish:
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -68,12 +44,22 @@ jobs:
         with:
           name: dbhw-alpha-release-jars
           path: release-assets
-      - name: Attach tested artifacts to the pre-release
+      - name: Publish tested alpha artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          target="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)"
-          test "$target" = "$GITHUB_SHA"
-          gh release upload "$TAG" release-assets/*.jar --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            target="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)"
+            test "$target" = "$GITHUB_SHA"
+            gh release upload "$TAG" release-assets/*.jar --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            if target="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null)"; then
+              test "$target" = "$GITHUB_SHA"
+            fi
+            gh release create "$TAG" release-assets/*.jar --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "DBHW 0.1.0-alpha.2 | Fabric 26.2 | No OSHI" \
+              --notes "Removes every DBHW call to OSHI. Hardware collection uses JVM metrics, selected Linux/Android system files and restricted Windows CIM inventory. DBHW no longer enumerates network interfaces through native address APIs. Unsupported metrics return N/A. Minecraft may still use its own OSHI library. Includes compiled and source JARs after build and smoke tests; runtime on Android and Windows is not yet verified. Minecraft 26.2, Fabric API, Java 25, GPL-3.0-only. Replace the old alpha JAR, do not install both."
+          fi
