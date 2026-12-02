@@ -1,4 +1,7 @@
 # Dualboot Hardware Info (DBHW)
+
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE) [![Alpha release](https://img.shields.io/github/v/release/vejnysfanda/MC-Hardware-Info-mod?include_prereleases)](https://github.com/vejnysfanda/MC-Hardware-Info-mod/releases)
+
 **0.1.0-alpha.1 · Fabric · Minecraft Java 26.2 · dedicated server**
 
 Server-side hardware diagnostics. Players do not need a mod. Reads the server's visible hardware, not the client's. No external telemetry and no new listening port.
@@ -45,9 +48,13 @@ Public HTML is accessible to anyone who can reach the map URL, not only Minecraf
 - Alpha source release. The Java-only collector and HTML smoke test ran successfully on Linux with Java 21; **the full Fabric project has not been compiled or run** because the authoring environment lacks JDK 25/Gradle and network access. GitHub Actions is the first full build check.
 - Windows x64, Linux x64/ARM64 and Android/Termux ARM64 are intended targets, not verified compatibility claims. OSHI and native sensors can fail on Android, restricted containers or headless ARM. Linux fallback reads `/proc`, `/sys` and Android `getprop` when available. Missing values are `N/A`; not every model, GPU, frequency, battery or sensor can be discovered. CPU per-core load uses Linux `/proc/stat`; no Windows per-core fallback yet.
 - Hardware is sampled off the Minecraft tick thread. TPS is a measured tick count over at least five seconds; MSPT comes from the game if its getter is available. The first sample may lack performance data. Network reports cumulative traffic and link speed where available, not instantaneous throughput. JVM RAM is separate from system-visible RAM. No historical persistence; graphs reset on restart.
-- No separate web service, no auto-upload, no mod publication. This repository contains source code; build it to obtain the installable mod JAR.
+- No separate web service, no auto-upload of hardware data. GitHub Releases contains pre-releases; an installable JAR is attached only after the release build and smoke test succeed.
 
 ## Smoke tests
 Run `bash tests/smoke.sh` with JDK 21+ (Linux/macOS or Git Bash). Exercises collector, HTML rendering, HTML escaping, public section filtering, and report writes without Minecraft. GitHub Actions also runs this test.
 
 References: https://fabricmc.net/2026/06/15/262.html ; https://github.com/FabricMC/fabric-example-mod/tree/26.2 ; https://github.com/jpenilla/squaremap/wiki/Default-config.yml ; https://github.com/oshi/oshi
+
+## License
+
+DBHW is licensed under the GNU General Public License, version 3 only (SPDX: `GPL-3.0-only`). See [LICENSE](LICENSE). Minecraft, Fabric and other dependencies retain their respective licenses.

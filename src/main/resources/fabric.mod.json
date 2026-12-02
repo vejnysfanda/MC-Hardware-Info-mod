@@ -5,6 +5,16 @@
   "name": "Dualboot Hardware Info",
   "description": "Dedicated server hardware information and optional HTML reports.",
   "environment": "server",
-  "entrypoints": {"main": ["cz.dualboot.dbhw.DBHW"]},
-  "depends": {"fabricloader": ">=0.19.3", "minecraft": "26.2", "java": ">=25", "fabric-api": "*"}
+  "entrypoints": {
+    "main": [
+      "cz.dualboot.dbhw.DBHW"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.19.3",
+    "minecraft": "26.2",
+    "java": ">=25",
+    "fabric-api": "*"
+  },
+  "license": "GPL-3.0-only"
 }

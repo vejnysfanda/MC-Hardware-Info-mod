@@ -8,3 +8,6 @@ dependencies {
 java { toolchain { languageVersion = JavaLanguageVersion.of(25) }; withSourcesJar() }
 tasks.withType(JavaCompile).configureEach { options.release = 25; options.encoding = 'UTF-8' }
 processResources { inputs.property 'version', project.version; filesMatching('fabric.mod.json') { expand(version: project.version) } }
+
+// Distribute the complete license with binary and source JARs.
+tasks.withType(Jar).configureEach { from(rootProject.file('LICENSE')) }
