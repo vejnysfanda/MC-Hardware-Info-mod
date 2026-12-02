@@ -56,7 +56,32 @@ final class Hardware {
         m=section(all,"device");put(m,"Manufacturer",first(prop("ro.product.manufacturer"),call(sys,"getManufacturer")));put(m,"Model",first(prop("ro.product.model"),read("/proc/device-tree/model"),read("/sys/firmware/devicetree/base/model"),call(sys,"getModel")));put(m,"SoC",first(prop("ro.soc.model"),read("/sys/devices/soc0/soc_id"),read("/proc/device-tree/compatible")));
         m=section(all,"os");String release=read("/etc/os-release");String pretty=Arrays.stream(release.split("\\R")).filter(s->s.startsWith("PRETTY_NAME=")).map(s->s.substring(12).replace("\"","")).findFirst().orElse("");String android=prop("ro.build.version.release");put(m,"Operating system",first(android.isBlank()?"":"Android "+android,pretty,call(os,"toString"),System.getProperty("os.name")));put(m,"Kernel / OS version",System.getProperty("os.version"));put(m,"Architecture",System.getProperty("os.arch"));
         m=section(all,"java");Runtime rt=Runtime.getRuntime();put(m,"Minecraft target","26.2");put(m,"Java",System.getProperty("java.version"));put(m,"Vendor",System.getProperty("java.vendor"));put(m,"Heap used",bytes(rt.totalMemory()-rt.freeMemory()));put(m,"Heap committed",bytes(rt.totalMemory()));put(m,"Heap maximum",bytes(rt.maxMemory()));
-        m=section(all,"network");i=0;for(Object nic:list(call(hw,"getNetworkIFs"))){if(++i>32)break;long speed=num(call(nic,"getSpeed"));put(m,"Interface "+i,first(call(nic,"getName"))+" / "+dec(speed>0?speed/1e6:-1," Mbps link"));put(m,"Traffic "+i,bytes(num(call(nic,"getBytesRecv")))+" received / "+bytes(num(call(nic,"getBytesSent")))+" sent (cumulative)");}if(i==0)for(Path p:paths("/sys/class/net")){put(m,"Interface "+(++i),p.getFileName());put(m,"Traffic "+i,bytes(parse(read(p+"/statistics/rx_bytes")))+" received / "+bytes(parse(read(p+"/statistics/tx_bytes")))+" sent (cumulative)");}if(i==0)put(m,"Interfaces",NA);
+        m=section(all,"network");
+        i=0;
+        // Linux and Android: avoid OSHI/NetworkInterface enumeration, which can
+        // implicitly request hardware (MAC) addresses even when we do not use them.
+        String platform=System.getProperty("os.name","").toLowerCase(Locale.ROOT);
+        boolean linuxOrAndroid=platform.contains("linux")||platform.contains("android")
+                ||Files.isDirectory(Path.of("/sys/class/net"))
+                ||Files.isExecutable(Path.of("/system/bin/getprop"));
+        if(linuxOrAndroid){
+            for(Path p:paths("/sys/class/net")){
+                if(++i>32)break;
+                long speed=parse(read(p+"/speed")); // sysfs reports Mbps
+                put(m,"Interface "+i,p.getFileName()+" / "+dec(speed>0?speed:-1," Mbps link"));
+                put(m,"Traffic "+i,bytes(parse(read(p+"/statistics/rx_bytes")))+" received / "+bytes(parse(read(p+"/statistics/tx_bytes")))+" sent (cumulative)");
+            }
+        }else{
+            // Preserve Windows/macOS support. OSHI may query MAC internally;
+            // DBHW neither requests that field explicitly nor reports it.
+            for(Object nic:list(call(hw,"getNetworkIFs"))){
+                if(++i>32)break;
+                long speed=num(call(nic,"getSpeed"));
+                put(m,"Interface "+i,first(call(nic,"getName"))+" / "+dec(speed>0?speed/1e6:-1," Mbps link"));
+                put(m,"Traffic "+i,bytes(num(call(nic,"getBytesRecv")))+" received / "+bytes(num(call(nic,"getBytesSent")))+" sent (cumulative)");
+            }
+        }
+        if(i==0)put(m,"Interfaces",NA);
         m=section(all,"temp");double temp=dbl(call(sensors,"getCpuTemperature"));put(m,"CPU temperature",temp>0&&temp<200?dec(temp," °C"):NA);i=0;for(Path p:paths("/sys/class/thermal")){if(!p.getFileName().toString().startsWith("thermal_zone"))continue;long v=parse(read(p+"/temp"));if(v>0&&v<200000)put(m,"Sensor "+(++i)+" ("+first(read(p+"/type"))+")",dec(v/1000.0," °C"));}
         m=section(all,"uptime");long up=num(call(os,"getSystemUptime"));if(up<0)try{up=(long)Double.parseDouble(read("/proc/uptime").split("\\s+")[0]);}catch(RuntimeException ignored){}put(m,"Device uptime",duration(up));put(m,"Minecraft server uptime",duration(serverUptime));put(m,"Java process uptime",duration(ManagementFactory.getRuntimeMXBean().getUptime()/1000));
         m=section(all,"performance");put(m,"TPS (measured)",dec(tps,""));put(m,"MSPT (server average)",dec(mspt," ms"));put(m,"CPU load",pct(cpu));put(m,"RAM load",pct(ram));
