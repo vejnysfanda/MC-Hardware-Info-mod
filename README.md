@@ -1,10 +1,21 @@
 # Dualboot Hardware Info (DBHW)
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE) [![Alpha release](https://img.shields.io/github/v/release/vejnysfanda/MC-Hardware-Info-mod?include_prereleases)](https://github.com/vejnysfanda/MC-Hardware-Info-mod/releases)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE) [![Alpha release](https://img.shields.io/github/v/release/vejnysfanda/MC-Hardware-Info-mod?include_prereleases)](https://github.com/vejnysfanda/MC-Hardware-Info-mod/releases) [![Modrinth](https://img.shields.io/badge/Modrinth-HW%20Info-1BD96A?logo=modrinth&logoColor=white)](https://modrinth.com/mod/hw-info)
 
 **0.1.0-alpha.4 · Fabric · Minecraft Java 26.2 · dedicated server**
 
 Server-side hardware diagnostics. Players do not need a mod. Reads the server's visible hardware, not the client's. No external telemetry and no new listening port.
+
+Project page: [HW Info on Modrinth](https://modrinth.com/mod/hw-info) · [GitHub Releases](https://github.com/vejnysfanda/MC-Hardware-Info-mod/releases)
+
+## Privacy warning for Alpha 1
+
+> [!WARNING]
+> The first alpha release is still available on GitHub for historical purposes, but use it at your own risk. Alpha 1 uses OSHI to enumerate network interfaces, which may access MAC addresses internally and cause permission-denied warnings on Android/Termux. Its hardware report includes interface names, link speeds and traffic counters; the released source does not explicitly print MAC addresses. The `/hw all` command is restricted to server operators/gamemasters.
+>
+> Starting with Alpha 2, HW Info no longer intentionally queries MAC addresses, IP addresses, SSIDs or BSSIDs. Since Alpha 3, the network report has been limited to connection type (Wi-Fi, Ethernet, both, or N/A).
+>
+> **Using the latest available release is strongly recommended.**
 
 ## Build and installation
 
