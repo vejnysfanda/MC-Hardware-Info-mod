@@ -2,7 +2,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE) [![Alpha release](https://img.shields.io/github/v/release/vejnysfanda/MC-Hardware-Info-mod?include_prereleases)](https://github.com/vejnysfanda/MC-Hardware-Info-mod/releases)
 
-**0.1.0-alpha.3 · Fabric · Minecraft Java 26.2 · dedicated server**
+**0.1.0-alpha.4 · Fabric · Minecraft Java 26.2 · dedicated server**
 
 Server-side hardware diagnostics. Players do not need a mod. Reads the server's visible hardware, not the client's. No external telemetry and no new listening port.
 
@@ -10,7 +10,7 @@ Server-side hardware diagnostics. Players do not need a mod. Reads the server's 
 
 ### GitHub Actions (recommended)
 1. Open **Actions → Build DBHW → Run workflow** (pushes also trigger the workflow).
-2. Once green, download artifact `DBHW-Fabric-26.2`, extract it, and use `dualboot-hardware-info-0.1.0-alpha.3.jar` (not the `-sources.jar`).
+2. Once green, download artifact `DBHW-Fabric-26.2`, extract it, and use `dualboot-hardware-info-0.1.0-alpha.4.jar` (not the `-sources.jar`).
 3. Stop your Minecraft 26.2 Fabric server, put the JAR in `mods/`, keep Fabric API installed, start the server. Use Java 25.
 4. Run `/hw`, `/hw CPU`, `/hw help` and (as operator) `/hw all`, `/hw html`.
 
@@ -19,14 +19,19 @@ Install JDK 25 and Gradle 9.5.1, then in the project directory run `gradle build
 
 Versions: Minecraft 26.2, Fabric Loader 0.19.3, Fabric API 0.155.2+26.2, Loom 1.17.2, Gradle 9.5.1. DBHW optionally reuses Minecraft's bundled OSHI for selected desktop CPU, memory, GPU and temperature queries; no additional native library is bundled. DBHW never initializes OSHI on Android/Termux. JVM metrics, Linux/Android `/proc`, selected `/sys` files, Android `getprop` and bounded local Windows CIM queries provide fallbacks. Network type is detected separately and never via OSHI. Minecraft and other mods may make their own queries.
 
-## Changes in alpha 3
+## Changes in alpha 4
 
-- Restored optional desktop OSHI hardware queries for CPU, RAM, GPU and temperature only.
-- Android/Termux stays on native-file/JVM fallbacks to avoid permission errors.
-- Network section contains exactly one field, Connection type: Wi-Fi, Ethernet, Wi-Fi + Ethernet, or N/A. No addresses, SSID, interface names, speeds or traffic counters are included. Linux reads link state and physical medium only; Windows requests selected CIM medium/status properties at most once per minute. Active physical links are not proof of the route used by Minecraft.
-- Prefer MemAvailable when it is readable and consistent with JVM-visible memory; avoid claiming nearly full RAM from free-page counts on restricted Android.
-- Treat zero reported VRAM as unknown.
-- Added tests for allowed network output, disconnected/unknown links, virtual adapters, and public report exclusion. CI checks for prohibited address APIs.
+- Neutral default name: `serverName=Your server name`. Existing configurations remain unchanged.
+- Windows: CPU and board/device registry fallbacks; encoded PowerShell commands; longer bounded CIM timeout, partial inventory preservation, periodic retry on incomplete inventory; separate RAM and battery sampling. No elevated permissions required. Desktop OSHI remains optional for hardware only.
+- Android: the known T Phone Pro + MT6833 combination resolves to MediaTek Dimensity 700; Mali-G57 MC2 is shown as the expected integrated GPU, not a measured result. Ambiguous SoC identifiers are not assigned a marketing name by themselves.
+- Added Linux CPU utilization and hwmon temperature fallbacks, and optional Termux battery status. No attempt to read blocked data or use root.
+- Network remains connection type only. Android may still report N/A where link state is inaccessible.
+- TPS display is capped at the configured target during normal operation (20 TPS fallback if the target is unavailable), not when detected sprinting.
+- Added Windows and Linux smoke checks, known-device and battery parsing fixtures, and retained prohibited-address source checks.
+
+### Optional Android battery information
+
+If Termux:API and its companion command package are already installed and working, set `termuxBatteryApi=true` in `config/dbhw/config.properties`, then use `/hw reload`. DBHW runs only `termux-battery-status`, at most once per minute when sysfs battery data is absent, with a four-second timeout. It reads charge, battery temperature and status only. The option defaults off; no additional permissions are required by DBHW itself. Battery temperature is not CPU temperature. No Wi-Fi information command is used.
 
 ## Commands
 
@@ -54,13 +59,13 @@ Public HTML is accessible to anyone who can reach the map URL, not only Minecraf
 
 ## Status / limitations
 
-- Experimental alpha. Alpha 1 compiled successfully and was tested by the project owner on Android ARM64. Alpha 3 build and runtime compatibility require verification; release workflow publishes binaries only after build and smoke tests pass.
-- Windows x64, Linux x64/ARM64 and Android/Termux ARM64 are intended targets; each new version needs runtime testing. Missing/restricted data is N/A. Android may deny access to system files without root; DBHW does not bypass restrictions. Linux GPU names may be PCI identifiers. Windows CIM inventory is cached after its first attempt; per-core load and battery are still unavailable on Windows. macOS may use selected desktop hardware queries but network type is N/A.
-- Hardware is sampled off the Minecraft tick thread. TPS is a measured tick count over at least five seconds; MSPT comes from the game if its getter is available. The first sample may lack performance data. Network reports only active Wi-Fi/Ethernet link types; DBHW does not explicitly request MAC/IP addresses, BSSID, SSID, routing tables or Wi-Fi configuration. Linux/Android reads only link status and type; Windows queries only selected medium/status properties via local CIM. If unavailable, the value is N/A. Underlying OS/library implementations and other Minecraft components are outside DBHW's control. JVM RAM is separate from system-visible RAM. No historical persistence; graphs reset on restart.
+- Experimental alpha. Alpha 3 was tested by the project owner on Android ARM64 and Windows 11; alpha 4 needs new runtime testing. Release workflow publishes binaries only after build and smoke checks pass.
+- Windows x64, Linux x64/ARM64 and Android/Termux ARM64 are intended targets; each new version needs runtime testing. Missing/restricted data is N/A. Android may deny access to system files without root; DBHW does not bypass restrictions. Linux GPU names may be PCI identifiers. Windows CIM inventory retries incomplete queries and caches complete inventory; battery and RAM fallbacks are sampled periodically. Windows per-core load and CPU temperature may still be unavailable. macOS may use selected desktop hardware queries but network type is N/A.
+- Hardware is sampled off the Minecraft tick thread. TPS is measured over at least five seconds and capped at the target outside detected sprinting; MSPT comes from the game if its getter is available. The first sample may lack performance data. Network reports only active Wi-Fi/Ethernet link types; DBHW does not explicitly request MAC/IP addresses, BSSID, SSID, routing tables or Wi-Fi configuration. Linux/Android reads only link status and type; Windows queries only selected medium/status properties via local CIM. If unavailable, the value is N/A. Underlying OS/library implementations and other Minecraft components are outside DBHW's control. JVM RAM is separate from system-visible RAM. No historical persistence; graphs reset on restart.
 - No separate web service, no auto-upload of hardware data. GitHub Releases contains pre-releases; an installable JAR is attached only after the release build and smoke test succeed.
 
 ## Smoke tests
-Run `bash tests/smoke.sh` with JDK 21+ (Linux/macOS or Git Bash). Exercises collector, network type fixtures, HTML rendering, HTML escaping, public section filtering, and report writes without Minecraft. Optional desktop OSHI runtime integration needs an actual Minecraft server test. GitHub Actions also runs this test.
+Run `bash tests/smoke.sh` with JDK 21+ (Linux/macOS or Git Bash). Exercises collector, network type fixtures, HTML rendering, HTML escaping, public section filtering, and report writes without Minecraft. Optional desktop OSHI runtime integration and Android Termux:API need actual Minecraft/device tests. The release workflow also runs the smoke test on Windows. GitHub Actions also runs this test.
 
 References: https://fabricmc.net/2026/06/15/262.html ; https://github.com/FabricMC/fabric-example-mod/tree/26.2 ; https://github.com/jpenilla/squaremap/wiki/Default-config.yml
 

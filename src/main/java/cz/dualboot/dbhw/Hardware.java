@@ -16,7 +16,21 @@ final class Hardware {
     static Object call(Object o, String method) {
         if (o == null) return null;
         try { return o.getClass().getMethod(method).invoke(o); }
+        catch (IllegalAccessException ex) {
+            // Some library implementations expose public methods on non-public classes.
+            try { var m=publicMethod(o.getClass(),method);return m==null?null:m.invoke(o); }
+            catch(ReflectiveOperationException|LinkageError|RuntimeException ignored){return null;}
+        }
         catch (ReflectiveOperationException | LinkageError | RuntimeException ex) { return null; }
+    }
+    private static java.lang.reflect.Method publicMethod(Class<?> type,String name){
+        if(type==null)return null;
+        if(java.lang.reflect.Modifier.isPublic(type.getModifiers()))try{
+            var m=type.getMethod(name);
+            if(java.lang.reflect.Modifier.isPublic(m.getDeclaringClass().getModifiers()))return m;
+        }catch(NoSuchMethodException ignored){}
+        for(Class<?> iface:type.getInterfaces()){var m=publicMethod(iface,name);if(m!=null)return m;}
+        return publicMethod(type.getSuperclass(),name);
     }
     static double dbl(Object o) { return o instanceof Number n ? n.doubleValue() : -1; }
     static String str(Object o) { if(o==null) return NA; String s=o.toString().replaceAll("[\\p{Cntrl}]+"," ").trim(); return s.isBlank() || s.equalsIgnoreCase("unknown") ? NA : s.substring(0,Math.min(240,s.length())); }
@@ -106,13 +120,84 @@ final class Hardware {
     }
 
     private static final boolean WINDOWS=System.getProperty("os.name","").toLowerCase(Locale.ROOT).startsWith("windows");
-    private Map<String,String> windows;
+    private final Map<String,String> windows=new LinkedHashMap<>();
+    private long lastInventory,lastWindowsMetrics;
+    private Map<String,String> windowsMetrics=Map.of();
+    // A fixed encoded script avoids Windows command-line quoting issues; no user input is executed.
+    private static Map<String,String> powershellFields(String script,int timeout,String allowed){
+        Map<String,String> values=new LinkedHashMap<>();
+        Process p=null;Path output=null;
+        try{
+            output=Files.createTempFile("dbhw-cim-",".txt");
+            String encoded=Base64.getEncoder().encodeToString(script.getBytes(java.nio.charset.StandardCharsets.UTF_16LE));
+            p=new ProcessBuilder("powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-EncodedCommand",encoded)
+                .redirectOutput(output.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            if(!p.waitFor(timeout,java.util.concurrent.TimeUnit.SECONDS)){
+                p.destroyForcibly();p.waitFor(1,java.util.concurrent.TimeUnit.SECONDS);
+            }
+            // Keep completed fields even if a later CIM provider stalls.
+            for(String line:read(output.toString()).split("\\R")){
+                int eq=line.indexOf('=');
+                if(eq>0&&line.substring(0,eq).matches(allowed)){
+                    String value=line.substring(eq+1).trim();
+                    if(!value.isBlank())values.put(line.substring(0,eq),value);
+                }
+            }
+        }catch(InterruptedException e){Thread.currentThread().interrupt();}
+        catch(IOException|RuntimeException ignored){}
+        finally{
+            if(p!=null&&p.isAlive())p.destroyForcibly();
+            if(output!=null)try{Files.deleteIfExists(output);}catch(IOException ignored){}
+        }
+        return values;
+    }
+    private Map<String,String> windowsMetrics(){
+        if(!WINDOWS)return Map.of();
+        long now=System.nanoTime();
+        if(lastWindowsMetrics!=0&&now-lastWindowsMetrics<java.util.concurrent.TimeUnit.SECONDS.toNanos(30))return windowsMetrics;
+        lastWindowsMetrics=now;
+        String script="""
+            [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
+            $ErrorActionPreference='SilentlyContinue'
+            $os=Get-CimInstance Win32_OperatingSystem -Property TotalVisibleMemorySize,FreePhysicalMemory -OperationTimeoutSec 5 | Select-Object -First 1
+            if($null -ne $os.TotalVisibleMemorySize){"ram.total=$($os.TotalVisibleMemorySize)"}
+            if($null -ne $os.FreePhysicalMemory){"ram.free=$($os.FreePhysicalMemory)"}
+            $i=0
+            Get-CimInstance Win32_Battery -Property EstimatedChargeRemaining,BatteryStatus -OperationTimeoutSec 5 | Select-Object -First 4 | ForEach-Object {
+                $i++
+                if($null -ne $_.EstimatedChargeRemaining){"battery.$i=$($_.EstimatedChargeRemaining)"}
+                if($null -ne $_.BatteryStatus){"status.$i=$($_.BatteryStatus)"}
+            }
+            """;
+        windowsMetrics=powershellFields(script,12,"ram\\.(total|free)|(battery|status)\\.[1-4]");
+        return windowsMetrics;
+    }
+    static long kibibytes(long n){return n>=0&&n<=Long.MAX_VALUE/1024?n*1024:-1;}
+    static String batteryStatus(long code){
+        return switch((int)code){
+            case 1->"Discharging";case 2->"AC connected";case 3->"Fully charged";
+            case 4->"Low";case 5->"Critical";case 6,7,8,9->"Charging";
+            case 11->"Partially charged";default->NA;
+        };
+    }
+    static boolean knownDimensity700(String model,String soc){
+        // MT6833 alone is shared by multiple products; require a matching known device.
+        return model.trim().equalsIgnoreCase("T Phone Pro")&&soc.toUpperCase(Locale.ROOT).startsWith("MT6833");
+    }
+    static String cpuMarketingName(String model,String soc){
+        return knownDimensity700(model,soc)?"MediaTek Dimensity 700 ("+soc+")":soc;
+    }
+    static double displayTps(double measured,double target){
+        return measured>=0&&Double.isFinite(measured)&&target>0&&Double.isFinite(target)?Math.min(measured,target):measured;
+    }
     /** Query only selected non-identifying hardware properties, never network adapters. */
     private Map<String,String> windowsInventory(){
-        if(windows!=null)return windows;
-        Map<String,String> values=new LinkedHashMap<>();
-        windows=values;
-        if(!WINDOWS)return values;
+        if(!WINDOWS)return Map.of();
+        long now=System.nanoTime();
+        boolean complete=windows.containsKey("cpu.physical")&&windows.containsKey("gpu.1")&&windows.containsKey("board.model")&&windows.containsKey("device.model");
+        long retry=complete?3600:120;
+        if(lastInventory!=0&&now-lastInventory<java.util.concurrent.TimeUnit.SECONDS.toNanos(retry))return windows;
+        lastInventory=now;
         String script="""
             [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
             $ErrorActionPreference='SilentlyContinue'
@@ -123,53 +208,41 @@ final class Hardware {
                 if($v){[Console]::WriteLine("$key=$v")}
               }
             }
-            $cpus=@(Get-CimInstance Win32_Processor -Property Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed)
+            $registry=Get-ItemProperty 'HKLM:\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0' -Name ProcessorNameString,'~MHz'
+            emit 'cpu.model' $registry.ProcessorNameString
+            emit 'cpu.mhz' $registry.'~MHz'
+            $bios=Get-ItemProperty 'HKLM:\\HARDWARE\\DESCRIPTION\\System\\BIOS' -Name SystemManufacturer,SystemProductName,BaseBoardManufacturer,BaseBoardProduct
+            emit 'board.vendor' $bios.BaseBoardManufacturer
+            emit 'board.model' $bios.BaseBoardProduct
+            emit 'device.vendor' $bios.SystemManufacturer
+            emit 'device.model' $bios.SystemProductName
+            $cpus=@(Get-CimInstance Win32_Processor -Property Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed -OperationTimeoutSec 5)
             if($cpus.Count){
               emit 'cpu.model' $cpus[0].Name
               emit 'cpu.physical' (($cpus | Measure-Object NumberOfCores -Sum).Sum)
               emit 'cpu.logical' (($cpus | Measure-Object NumberOfLogicalProcessors -Sum).Sum)
               emit 'cpu.mhz' (($cpus | Measure-Object MaxClockSpeed -Maximum).Maximum)
             }
-            $board=Get-CimInstance Win32_BaseBoard -Property Manufacturer,Product | Select-Object -First 1
+            $board=Get-CimInstance Win32_BaseBoard -Property Manufacturer,Product -OperationTimeoutSec 5 | Select-Object -First 1
             emit 'board.vendor' $board.Manufacturer
             emit 'board.model' $board.Product
-            $device=Get-CimInstance Win32_ComputerSystem -Property Manufacturer,Model | Select-Object -First 1
+            $device=Get-CimInstance Win32_ComputerSystem -Property Manufacturer,Model -OperationTimeoutSec 5 | Select-Object -First 1
             emit 'device.vendor' $device.Manufacturer
             emit 'device.model' $device.Model
-            $os=Get-CimInstance Win32_OperatingSystem -Property Caption,LastBootUpTime | Select-Object -First 1
+            $os=Get-CimInstance Win32_OperatingSystem -Property Caption,LastBootUpTime -OperationTimeoutSec 5 | Select-Object -First 1
             emit 'os.name' $os.Caption
             if($os.LastBootUpTime){emit 'os.boot' (([DateTimeOffset]$os.LastBootUpTime).ToUnixTimeSeconds())}
             $i=0
-            Get-CimInstance Win32_VideoController -Property Name,DriverVersion | Select-Object -First 8 | ForEach-Object {
+            Get-CimInstance Win32_VideoController -Property Name,DriverVersion -OperationTimeoutSec 5 | Select-Object -First 8 | ForEach-Object {
               $i++;emit "gpu.$i" $_.Name;emit "driver.$i" $_.DriverVersion
             }
             $i=0
-            Get-CimInstance Win32_DiskDrive -Property Model,Size | Select-Object -First 8 | ForEach-Object {
+            Get-CimInstance Win32_DiskDrive -Property Model,Size -OperationTimeoutSec 5 | Select-Object -First 8 | ForEach-Object {
               $i++;emit "disk.$i" $_.Model;emit "size.$i" $_.Size
             }
             """;
-        Process p=null;Path output=null;
-        try{
-            output=Files.createTempFile("dbhw-cim-",".txt");
-            p=new ProcessBuilder("powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-Command",script)
-                    .redirectOutput(output.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
-            if(p.waitFor(5,java.util.concurrent.TimeUnit.SECONDS)&&p.exitValue()==0){
-                for(String line:read(output.toString()).split("\\R")){
-                    int eq=line.indexOf('=');
-                    if(eq>0&&line.substring(0,eq).matches("(cpu\\.(model|physical|logical|mhz)|board\\.(vendor|model)|device\\.(vendor|model)|os\\.(name|boot)|(gpu|driver|disk|size)\\.[1-8])"))
-                        values.put(line.substring(0,eq),line.substring(eq+1));
-                }
-            }
-        }catch(InterruptedException e){Thread.currentThread().interrupt();}
-        catch(IOException|RuntimeException ignored){}
-        finally{
-            if(p!=null&&p.isAlive()){
-                p.destroyForcibly();
-                try{p.waitFor(1,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}
-            }
-            if(output!=null)try{Files.deleteIfExists(output);}catch(IOException ignored){}
-        }
-        return values;
+        windows.putAll(powershellFields(script,25,"(cpu\\.(model|physical|logical|mhz)|board\\.(vendor|model)|device\\.(vendor|model)|os\\.(name|boot)|(gpu|driver|disk|size)\\.[1-8])"));
+        return windows;
     }
     private static int physicalCores(){
         Set<String> groups=new HashSet<>();
@@ -205,10 +278,65 @@ final class Hardware {
 
     private long[] prevTotal,prevIdle;
     private List<String> coreUsage(){String data=read("/proc/stat");List<long[]> rows=new ArrayList<>();for(String line:data.split("\\R")){if(!line.matches("cpu[0-9]+\\s+.*"))continue;String[] a=line.trim().split("\\s+");long total=0,idle=0;boolean ok=true;for(int i=1;i<Math.min(a.length,9);i++){long x=parse(a[i]);if(x<0){ok=false;break;}total+=x;if(i==4||i==5)idle+=x;}if(ok)rows.add(new long[]{total,idle});}long[] t=new long[rows.size()],d=new long[rows.size()];List<String> out=new ArrayList<>();for(int i=0;i<rows.size();i++){t[i]=rows.get(i)[0];d[i]=rows.get(i)[1];long delta=prevTotal!=null&&prevTotal.length==t.length?t[i]-prevTotal[i]:0;out.add(delta>0?pct(Math.max(0,Math.min(100,100.0*(delta-d[i]+prevIdle[i])/delta))):NA);}prevTotal=t;prevIdle=d;return out;}
-    Snapshot collect(double tps,double mspt,long serverUptime){
+    private long lastCpuTotal=-1,lastCpuIdle=-1;
+    private double linuxCpuLoad(){
+        String line=read("/proc/stat").lines().filter(s->s.startsWith("cpu ")).findFirst().orElse("");
+        if(line.isBlank())return -1;
+        String[] parts=line.trim().split("\\s+");long total=0,idle=0;
+        if(parts.length<5)return -1;
+        for(int i=1;i<Math.min(parts.length,9);i++){
+            long n=parse(parts[i]);if(n<0)return -1;
+            total+=n;if(i==4||i==5)idle+=n;
+        }
+        long dt=total-lastCpuTotal,di=idle-lastCpuIdle;
+        boolean valid=lastCpuTotal>=0&&lastCpuIdle>=0&&dt>0&&di>=0&&di<=dt;
+        lastCpuTotal=total;lastCpuIdle=idle;
+        return valid?100.0*(dt-di)/dt:-1;
+    }
+    private long lastTermuxBattery;
+    private Map<String,String> termuxBattery=Map.of();
+    static String jsonBatteryField(String json,String key){
+        // Fixed allowlist of primitive fields; reject arbitrary keys and non-JSON values.
+        if(!Set.of("percentage","temperature","status").contains(key))return "";
+        String pattern="\""+key+"\"\\s*:\\s*(?:\"([^\"\\\\]*)\"|(-?\\d+(?:\\.\\d+)?))\\s*[,}]";
+        var m=java.util.regex.Pattern.compile(pattern).matcher(json);
+        return m.find()?m.group(1)!=null?m.group(1):m.group(2):"";
+    }
+    private Map<String,String> termuxBatteryStatus(){
+        if(!ANDROID)return Map.of();
+        long now=System.nanoTime();
+        if(lastTermuxBattery!=0&&now-lastTermuxBattery<java.util.concurrent.TimeUnit.SECONDS.toNanos(60))return termuxBattery;
+        lastTermuxBattery=now;termuxBattery=Map.of();
+        String prefix=System.getenv().getOrDefault("PREFIX","");
+        if(prefix.isBlank())return termuxBattery;
+        Path executable=Path.of(prefix,"bin","termux-battery-status");
+        if(!Files.isExecutable(executable))return termuxBattery;
+        Process p=null;Path output=null;
+        try{
+            output=Files.createTempFile("dbhw-battery-",".json");
+            p=new ProcessBuilder(executable.toString()).redirectOutput(output.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            if(p.waitFor(4,java.util.concurrent.TimeUnit.SECONDS)&&p.exitValue()==0){
+                String json=read(output.toString());
+                Map<String,String> fields=new LinkedHashMap<>();
+                for(String key:List.of("percentage","temperature","status")){
+                    String v=jsonBatteryField(json,key);if(!v.isBlank())fields.put(key,v);
+                }
+                termuxBattery=Map.copyOf(fields);
+            }
+        }catch(InterruptedException e){Thread.currentThread().interrupt();}
+        catch(IOException|RuntimeException ignored){}
+        finally{
+            if(p!=null&&p.isAlive())p.destroyForcibly();
+            if(output!=null)try{Files.deleteIfExists(output);}catch(IOException ignored){}
+        }
+        return termuxBattery;
+    }
+    Snapshot collect(double tps,double mspt,long serverUptime){return collect(tps,mspt,serverUptime,false);}
+    Snapshot collect(double tps,double mspt,long serverUptime,boolean useTermuxBattery){
         Map<String,Map<String,String>> all=new LinkedHashMap<>();
         var bean=ManagementFactory.getOperatingSystemMXBean(); var ext=bean instanceof OperatingSystemMXBean x?x:null;
         var win=windowsInventory();
+        var metrics=windowsMetrics();
         Object hal=desktopHardware();
         Object processor=call(hal,"getProcessor"),identifier=call(processor,"getProcessorIdentifier");
         Object memory=call(hal,"getMemory");
@@ -219,6 +347,8 @@ final class Hardware {
             try{total=ext.getTotalMemorySize();free=ext.getFreeMemorySize();}catch(RuntimeException|LinkageError ignored){}
         }
         cpu=cpu>=0&&cpu<=1?cpu*100:-1;
+        double procCpu=linuxCpuLoad();
+        if(cpu<0)cpu=procCpu;
         // Prefer a consistent memory source; keep JVM/container-visible limits when available.
         // MemAvailable includes reclaimable cache; prefer it on unrestricted Linux.
         String meminfo=read("/proc/meminfo");
@@ -227,7 +357,13 @@ final class Hardware {
             total=procTotal;free=procAvailable;
         }
         if(total<=0||free<0||free>total){
-            total=number(call(memory,"getTotal"));free=number(call(memory,"getAvailable"));
+            long mt=number(call(memory,"getTotal")),mf=number(call(memory,"getAvailable"));
+            if(mt>0&&mf>=0&&mf<=mt){total=mt;free=mf;}
+            else if(total<=0&&mt>0)total=mt;
+        }
+        if(WINDOWS&&(total<=0||free<0||free>total)){
+            long mt=kibibytes(parse(metrics.getOrDefault("ram.total",""))),mf=kibibytes(parse(metrics.getOrDefault("ram.free","")));
+            if(mt>0&&mf>=0&&mf<=mt){total=mt;free=mf;}
         }
         // On restricted Android, the JVM may report free pages, not reclaimable memory.
         // Do not label that as available or infer RAM pressure from it.
@@ -235,9 +371,11 @@ final class Hardware {
         double ram=total>0&&free>=0&&free<=total?100.0*(total-free)/total:-1;
         var m=section(all,"cpu");
         String cpuinfo=read("/proc/cpuinfo");
-        put(m,"Model",first(prop("ro.soc.model"),read("/sys/devices/soc0/soc_id"),
-                field(cpuinfo,"Hardware"),call(identifier,"getName"),win.get("cpu.model"),field(cpuinfo,"model name","Processor"),
-                System.getenv("PROCESSOR_IDENTIFIER")));
+        String androidModel=prop("ro.product.model");
+        String soc=first(prop("ro.soc.model"),read("/sys/devices/soc0/soc_id"),field(cpuinfo,"Hardware"));
+        String cpuModel=first(soc,call(identifier,"getName"),win.get("cpu.model"),field(cpuinfo,"model name","Processor"),System.getenv("PROCESSOR_IDENTIFIER"));
+        put(m,"Model",cpuMarketingName(androidModel,cpuModel));
+        if(knownDimensity700(androidModel,soc))put(m,"Model source","Known device / SoC match");
         put(m,"Architecture",System.getProperty("os.arch"));
         int physical=physicalCores();
         put(m,"Physical cores",physical>0?Integer.toString(physical):first(positiveNumber(call(processor,"getPhysicalProcessorCount")),win.get("cpu.physical")));
@@ -265,15 +403,21 @@ final class Hardware {
         }
         if(i==0)for(Path p:paths("/sys/class/drm")){
             if(!p.getFileName().toString().matches("card[0-9]+"))continue;
-            if(++i>32)break;
+            if(i>=32)break;
             String name=first(read(p+"/device/of_node/compatible"),read(p+"/device/of_node/name"));
             String vendor=read(p+"/device/vendor"),device=read(p+"/device/device");
             if(name.equals(NA)&&!vendor.isBlank()&&!device.isBlank())name="PCI "+vendor+":"+device;
-            put(m,"GPU "+i,name);
+            if(name.equals(NA))continue;
+            i++;put(m,"GPU "+i,name);
             long vram=parse(read(p+"/device/mem_info_vram_total"));
             put(m,"VRAM "+i,bytes(vram>0?vram:-1));
             try{put(m,"Driver "+i,Files.readSymbolicLink(Path.of(p+"/device/driver")).getFileName());}
             catch(IOException|RuntimeException ex){put(m,"Driver "+i,NA);}
+        }
+        if(i==0&&knownDimensity700(androidModel,soc)){
+            put(m,"GPU 1","Arm Mali-G57 MC2");
+            put(m,"GPU source","Expected integrated GPU from known SoC, not measured");
+            put(m,"VRAM 1",NA);i=1;
         }
         if(i==0)put(m,"GPU",NA);
         m=section(all,"ram");
@@ -325,6 +469,12 @@ final class Hardware {
                 }
             }
         }
+        if(!cpuSensor)for(Path p:paths("/sys/class/hwmon")){
+            String chip=read(p+"/name").toLowerCase(Locale.ROOT);
+            if(!Set.of("coretemp","k10temp","zenpower","cpu_thermal").contains(chip))continue;
+            long v=parse(read(p+"/temp1_input"));
+            if(v>0&&v<200000){put(m,"CPU temperature",dec(v/1000.0," °C"));cpuSensor=true;break;}
+        }
         if(!cpuSensor){double temp=dbl(call(call(hal,"getSensors"),"getCpuTemperature"));put(m,"CPU temperature",temp>0&&temp<200?dec(temp," °C"):NA);}
         m=section(all,"uptime");
         long up=-1,boot=parse(win.getOrDefault("os.boot",""));
@@ -340,6 +490,24 @@ final class Hardware {
             long cap=parse(read(p+"/capacity"));put(m,"Battery "+(++i),pct(cap>=0&&cap<=100?cap:-1));
             put(m,"Status "+i,read(p+"/status"));
             long bt=parse(read(p+"/temp"));put(m,"Temperature "+i,bt>0&&bt<1000?dec(bt/10.0," °C"):NA);
+        }
+        if(i==0&&WINDOWS)for(int n=1;n<=4;n++){
+            long cap=parse(metrics.getOrDefault("battery."+n,""));
+            long state=parse(metrics.getOrDefault("status."+n,""));
+            if((cap<0||cap>100)&&state<0)continue;
+            i++;put(m,"Battery "+i,pct(cap>=0&&cap<=100?cap:-1));put(m,"Status "+i,batteryStatus(state));
+        }
+        if(i==0&&useTermuxBattery&&ANDROID){
+            var b=termuxBatteryStatus();
+            long cap=parse(b.getOrDefault("percentage",""));
+            double temp=-1;try{temp=Double.parseDouble(b.getOrDefault("temperature",""));}catch(NumberFormatException ignored){}
+            String status=b.getOrDefault("status","").toUpperCase(Locale.ROOT);
+            if(cap>=0&&cap<=100||temp>0&&temp<100||Set.of("CHARGING","DISCHARGING","FULL","NOT_CHARGING").contains(status)){
+                i++;put(m,"Battery "+i,pct(cap>=0&&cap<=100?cap:-1));
+                put(m,"Temperature "+i,temp>0&&temp<100?dec(temp," °C"):NA);
+                put(m,"Status "+i,Set.of("CHARGING","DISCHARGING","FULL","NOT_CHARGING").contains(status)?status:NA);
+                put(m,"Battery source","Termux:API");
+            }
         }
         if(i==0)put(m,"Battery",NA);
         Map<String,Map<String,String>> frozen=new LinkedHashMap<>();all.forEach((k,v)->frozen.put(k,Collections.unmodifiableMap(v)));return new Snapshot(Instant.now(),Collections.unmodifiableMap(frozen),cpu,ram,tps,mspt);
