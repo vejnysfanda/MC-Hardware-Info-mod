@@ -54,6 +54,8 @@ Subcommands are case-insensitive (`/hw CPU` = `/hw cpu`); TAB suggestions are pe
 
 Default `/hw html` creates a **private local file** `config/dbhw/report.html` on the server. Copy it to your device and open in a browser. It contains all collected sections and recent CPU/RAM trends (up to 60 samples). It does not expose a public URL by default.
 
+**Dualboot Gaming test server:** HW Info's HTML report is configured to use the same HTTP port and existing web server as Squaremap on our test server. This avoids opening a fourth port alongside the Minecraft server, Simple Voice Chat and the map. HW Info does not start a separate web server. This is our test-server configuration, not a requirement or default port for other servers.
+
 Optional: reuse Squaremap's existing web server. Confirm its actual web root (`settings.web-directory.path` in Squaremap config, relative to Squaremap's data directory) and port. Set these in `config/dbhw/config.properties`:
 
 ```properties
@@ -64,7 +66,7 @@ baseUrl=http://example.invalid:25568/
 intervalSeconds=10
 ```
 
-The URL and directory are examples: adjust both to your real setup. Run `/hw reload`, then `/hw html`. The mod writes `<webRoot>/dbhw/index.html` and returns a clickable HTTP(S) URL. With `liveHtml=true`, it refreshes the public snapshot and the browser page at the configured interval (5–300 seconds). No extra server or port is opened. Squaremap must actually serve custom static files in that directory; this integration has not been tested against a running Squaremap instance. If a link returns 404, verify the web root and that custom static files are served. The local report still works.
+The URL and directory are examples: adjust both to your real setup. Run `/hw reload`, then `/hw html`. The mod writes `<webRoot>/dbhw/index.html` and returns a clickable HTTP(S) URL. With `liveHtml=true`, it refreshes the public snapshot and the browser page at the configured interval (5–300 seconds). No extra server or port is opened. Squaremap must actually serve custom static files in that directory. The shared-port configuration is used on our test server; external accessibility and compatibility with other Squaremap installations are not guaranteed. If a link returns 404, verify the web root and that custom static files are served. The local report still works.
 
 Public HTML is accessible to anyone who can reach the map URL, not only Minecraft players. It contains only allowed sections, never network details, and does not intentionally collect IP addresses, MAC addresses, serial numbers, or host names. Consider restricting `publicSections` before publishing. To disable publication: set `publishHtml=false`, run `/hw reload`, and check that `dbhw/index.html` is removed; delete it manually if necessary. A public snapshot can remain on disk when the server stops; check the timestamp. The report is not an authenticated dashboard.
 
