@@ -2,7 +2,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE) [![Alpha release](https://img.shields.io/github/v/release/vejnysfanda/MC-Hardware-Info-mod?include_prereleases)](https://github.com/vejnysfanda/MC-Hardware-Info-mod/releases) [![Modrinth](https://img.shields.io/badge/Modrinth-HW%20Info-1BD96A?logo=modrinth&logoColor=white)](https://modrinth.com/mod/hw-info)
 
-**0.1.0-alpha.4 · Fabric · Minecraft Java 26.2 · dedicated server**
+**0.1.0-alpha.5 · Fabric · Minecraft Java 26.2 · dedicated server**
 
 Server-side hardware diagnostics. Players do not need a mod. Reads the server's visible hardware, not the client's. No external telemetry and no new listening port.
 
@@ -21,7 +21,7 @@ Project page: [HW Info on Modrinth](https://modrinth.com/mod/hw-info) · [GitHub
 
 ### GitHub Actions (recommended)
 1. Open **Actions → Build DBHW → Run workflow** (pushes also trigger the workflow).
-2. Once green, download artifact `DBHW-Fabric-26.2`, extract it, and use `dualboot-hardware-info-0.1.0-alpha.4.jar` (not the `-sources.jar`).
+2. Once green, download artifact `DBHW-Fabric-26.2`, extract it, and use `dualboot-hardware-info-0.1.0-alpha.5.jar` (not the `-sources.jar`).
 3. Stop your Minecraft 26.2 Fabric server, put the JAR in `mods/`, keep Fabric API installed, start the server. Use Java 25.
 4. Run `/hw`, `/hw CPU`, `/hw help` and (as operator) `/hw all`, `/hw html`.
 
@@ -29,6 +29,16 @@ Project page: [HW Info on Modrinth](https://modrinth.com/mod/hw-info) · [GitHub
 Install JDK 25 and Gradle 9.5.1, then in the project directory run `gradle build`. Output in `build/libs/`. Gradle wrapper is not bundled; optionally generate it with `gradle wrapper --gradle-version 9.5.1`. Build requires network access to Minecraft/Fabric/Maven repositories.
 
 Versions: Minecraft 26.2, Fabric Loader 0.19.3, Fabric API 0.155.2+26.2, Loom 1.17.2, Gradle 9.5.1. DBHW optionally reuses Minecraft's bundled OSHI for selected desktop CPU, memory, GPU and temperature queries; no additional native library is bundled. DBHW never initializes OSHI on Android/Termux. JVM metrics, Linux/Android `/proc`, selected `/sys` files, Android `getprop` and bounded local Windows CIM queries provide fallbacks. Network type is detected separately and never via OSHI. Minecraft and other mods may make their own queries.
+
+## Changes in alpha 5
+
+- Physical GPU candidates are ordered before known virtual/display adapters; dedicated/integrated categories are inferred from recognizable names, unknown hardware is unclassified. Virtual adapters have separate `vGPU` labels and a `/hw vgpu` view. The overview prefers dedicated, integrated, then unclassified GPU candidates; virtual-only systems have an explicit fallback. This is not a measurement of which GPU an application uses.
+- Windows: additional available-memory performance counter, validation of RAM totals, source labels, and more accurate reported CPU-clock wording. Dedicated VRAM is shown only when supported by a suitable source; shared memory capacity is not guessed. Unknown-capacity storage devices are identified separately.
+- Linux/Android: count the OS online CPU list when accessible, and report Java process CPU usage separately from system load. Termux battery fallback also works if all sysfs battery fields are unavailable.
+- New `/hw status`, `/hw version`, and operator-only `/hw debug` commands. Debug lists unavailable fields without collecting extra identifiers; it cannot always identify the exact reason for N/A.
+- Sample-based TPS averages (up to 1 and 5 minutes), recent MSPT sample peak, Java heap usage, plus TPS/MSPT/heap history in the HTML report. These are sampled statistics, not exact per-tick measurements.
+- Privacy remains unchanged: no address queries, public report filtering, no extra web listener. A private, expiring OP download link is deferred until authenticated delivery can be supported safely; never put the private report in the public Squaremap directory.
+- Actual Android and Windows runtime testing of alpha 5 is still required.
 
 ## Changes in alpha 4
 
@@ -46,13 +56,13 @@ If Termux:API and its companion command package are already installed and workin
 
 ## Commands
 
-`/hw` overview; `/hw cpu`, `/hw gpu`, `/hw ram`, `/hw storage`, `/hw motherboard`, `/hw device`, `/hw os`, `/hw java`, `/hw network`, `/hw temp`, `/hw uptime`, `/hw performance`, `/hw battery`, `/hw all`, `/hw html`, `/hw help`, `/hw reload`.
+`/hw` overview; `/hw cpu`, `/hw gpu`, `/hw ram`, `/hw storage`, `/hw motherboard`, `/hw device`, `/hw os`, `/hw java`, `/hw network`, `/hw temp`, `/hw uptime`, `/hw performance`, `/hw battery`, `/hw all`, `/hw html`, `/hw help`, `/hw reload`, `/hw vgpu`, `/hw status`, `/hw version`, `/hw debug`.
 
-Subcommands are case-insensitive (`/hw CPU` = `/hw cpu`); TAB suggestions are permission-filtered. The root must be lowercase. Public defaults: overview, CPU, GPU, RAM, performance, help. Other sections require gamemaster/operator permissions. `all`, `html`, `reload` always require this permission. Change `publicSections` to control visibility, and run `/hw reload`.
+Subcommands are case-insensitive (`/hw CPU` = `/hw cpu`); TAB suggestions are permission-filtered. The root must be lowercase. Public defaults: overview, CPU, GPU, RAM, performance, help. Other sections require gamemaster/operator permissions. `all`, `html`, `reload`, `debug` always require this permission. `vgpu`, `status`, and `version` follow GPU, performance, and help permissions respectively. Change `publicSections` to control visibility, and run `/hw reload`.
 
 ## HTML report / Squaremap
 
-Default `/hw html` creates a **private local file** `config/dbhw/report.html` on the server. Copy it to your device and open in a browser. It contains all collected sections and recent CPU/RAM trends (up to 60 samples). It does not expose a public URL by default.
+Default `/hw html` creates a **private local file** `config/dbhw/report.html` on the server. Copy it to your device and open in a browser. It contains all collected sections and recent CPU/RAM/TPS/MSPT/Java heap trends (up to 60 samples). It does not expose a public URL by default.
 
 **Dualboot Gaming test server:** HW Info's HTML report is configured to use the same HTTP port and existing web server as Squaremap on our test server. This avoids opening a fourth port alongside the Minecraft server, Simple Voice Chat and the map. HW Info does not start a separate web server. This is our test-server configuration, not a requirement or default port for other servers.
 
@@ -72,7 +82,7 @@ Public HTML is accessible to anyone who can reach the map URL, not only Minecraf
 
 ## Status / limitations
 
-- Experimental alpha. Alpha 3 was tested by the project owner on Android ARM64 and Windows 11; alpha 4 needs new runtime testing. Release workflow publishes binaries only after build and smoke checks pass.
+- Experimental alpha. Alpha 3 and Alpha 4 were tested by the project owner on Android ARM64 and Windows 11; alpha 5 needs new runtime testing. Release workflow publishes binaries only after build and smoke checks pass.
 - Windows x64, Linux x64/ARM64 and Android/Termux ARM64 are intended targets; each new version needs runtime testing. Missing/restricted data is N/A. Android may deny access to system files without root; DBHW does not bypass restrictions. Linux GPU names may be PCI identifiers. Windows CIM inventory retries incomplete queries and caches complete inventory; battery and RAM fallbacks are sampled periodically. Windows per-core load and CPU temperature may still be unavailable. macOS may use selected desktop hardware queries but network type is N/A.
 - Hardware is sampled off the Minecraft tick thread. TPS is measured over at least five seconds and capped at the target outside detected sprinting; MSPT comes from the game if its getter is available. The first sample may lack performance data. Network reports only active Wi-Fi/Ethernet link types; DBHW does not explicitly request MAC/IP addresses, BSSID, SSID, routing tables or Wi-Fi configuration. Linux/Android reads only link status and type; Windows queries only selected medium/status properties via local CIM. If unavailable, the value is N/A. Underlying OS/library implementations and other Minecraft components are outside DBHW's control. JVM RAM is separate from system-visible RAM. No historical persistence; graphs reset on restart.
 - No separate web service, no auto-upload of hardware data. GitHub Releases contains pre-releases; an installable JAR is attached only after the release build and smoke test succeed.

@@ -67,6 +67,34 @@ final class Hardware {
         }catch(ReflectiveOperationException|RuntimeException|LinkageError ignored){}
         return desktopHardware;
     }
+    record Gpu(String name,String type,long vram,String driver,String source){}
+    static String gpuType(String name,String cpuModel){
+        String n=name.toLowerCase(Locale.ROOT),c=cpuModel.toLowerCase(Locale.ROOT);
+        if(n.contains("virtual monitor")||n.contains("virtual display")||n.contains("remote display")||n.contains("indirect display")||n.contains("displaylink")||n.contains("microsoft basic render driver")||n.contains("vmware svga")||n.contains("virtualbox graphics")||n.contains("virtio gpu")||n.contains("hyper-v video"))return "Virtual / display adapter";
+        if(n.contains("geforce rtx")||n.contains("geforce gtx")||n.contains("radeon rx ")&&!n.contains("vega")||n.contains("intel arc a")||n.contains("intel arc b"))return "Dedicated (inferred)";
+        if(n.contains("mali-")||n.contains("adreno")||n.contains("intel uhd")||n.contains("intel hd graphics")||n.contains("intel iris")||n.equals("amd radeon(tm) graphics")&&c.contains("with radeon graphics"))return "Integrated (inferred)";
+        return "Unclassified";
+    }
+    static int gpuRank(Gpu g){return g.type().startsWith("Dedicated")?0:g.type().startsWith("Integrated")?1:g.type().startsWith("Virtual")?3:2;}
+    static Map<String,String> gpuFields(List<Gpu> devices){
+        List<Gpu> ordered=new ArrayList<>(devices);ordered.sort(Comparator.comparingInt(Hardware::gpuRank));
+        Map<String,String> m=new LinkedHashMap<>();int physical=0,virtual=0;
+        for(Gpu g:ordered){
+            if(gpuRank(g)==3){int n=++virtual;put(m,"vGPU "+n,g.name());put(m,"vGPU type "+n,g.type());put(m,"vGPU driver "+n,g.driver());continue;}
+            int n=++physical;put(m,"GPU "+n,g.name());put(m,"Type "+n,g.type());
+            put(m,"VRAM "+n,gpuRank(g)==1?"Shared system memory; capacity unknown":bytes(g.vram()>0?g.vram():-1));
+            put(m,"Driver / version "+n,g.driver());if(!g.source().isBlank())put(m,"GPU source "+n,g.source());
+        }
+        if(physical==0)put(m,"GPU",NA);
+        return m;
+    }
+    static Map<String,String> virtualGpuFields(Map<String,String> gpu){
+        Map<String,String> result=new LinkedHashMap<>();
+        gpu.forEach((k,v)->{if(k.startsWith("vGPU "))result.put(k,v);});
+        if(result.isEmpty())result.put("vGPU",NA);
+        return result;
+    }
+    static String overviewGpu(Map<String,String> m){return first(m.get("GPU 1"),m.get("vGPU 1")==null?NA:m.get("vGPU 1")+" (virtual/display adapter)",m.get("GPU"));}
     private static long number(Object o){return o instanceof Number n?n.longValue():-1;}
     private static List<?> objects(Object o){return o instanceof List<?> l?l:List.of();}
     private static String positiveNumber(Object o){long n=number(o);return n>0?Long.toString(n):NA;}
@@ -138,6 +166,8 @@ final class Hardware {
             // Keep completed fields even if a later CIM provider stalls.
             for(String line:read(output.toString()).split("\\R")){
                 int eq=line.indexOf('=');
+                line=line.replace("\uFEFF","").trim();
+                eq=line.indexOf('=');
                 if(eq>0&&line.substring(0,eq).matches(allowed)){
                     String value=line.substring(eq+1).trim();
                     if(!value.isBlank())values.put(line.substring(0,eq),value);
@@ -159,6 +189,8 @@ final class Hardware {
         String script="""
             [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
             $ErrorActionPreference='SilentlyContinue'
+            $mem=Get-CimInstance -Query 'SELECT AvailableBytes FROM Win32_PerfFormattedData_PerfOS_Memory' -OperationTimeoutSec 4 | Select-Object -First 1
+            if($null -ne $mem.AvailableBytes){[Console]::WriteLine("ram.available=$($mem.AvailableBytes)")}
             $os=Get-CimInstance Win32_OperatingSystem -Property TotalVisibleMemorySize,FreePhysicalMemory -OperationTimeoutSec 5 | Select-Object -First 1
             if($null -ne $os.TotalVisibleMemorySize){"ram.total=$($os.TotalVisibleMemorySize)"}
             if($null -ne $os.FreePhysicalMemory){"ram.free=$($os.FreePhysicalMemory)"}
@@ -169,8 +201,16 @@ final class Hardware {
                 if($null -ne $_.BatteryStatus){"status.$i=$($_.BatteryStatus)"}
             }
             """;
-        windowsMetrics=powershellFields(script,12,"ram\\.(total|free)|(battery|status)\\.[1-4]");
+        windowsMetrics=powershellFields(script,12,"ram\\.(total|free|available)|(battery|status)\\.[1-4]");
         return windowsMetrics;
+    }
+    static boolean validMemory(long total,long available){return total>0&&available>=0&&available<=total;}
+    static long windowsAvailable(long total,Map<String,String> metrics){
+        long available=parse(metrics.getOrDefault("ram.available",""));
+        if(validMemory(total,available))return available;
+        long mt=kibibytes(parse(metrics.getOrDefault("ram.total",""))),mf=kibibytes(parse(metrics.getOrDefault("ram.free","")));
+        // Only combine samples if total capacity agrees (rounding to KiB is normal).
+        return validMemory(mt,mf)&&total>0&&Math.abs(mt-total)<=1024*1024?mf:-1;
     }
     static long kibibytes(long n){return n>=0&&n<=Long.MAX_VALUE/1024?n*1024:-1;}
     static String batteryStatus(long code){
@@ -186,6 +226,26 @@ final class Hardware {
     }
     static String cpuMarketingName(String model,String soc){
         return knownDimensity700(model,soc)?"MediaTek Dimensity 700 ("+soc+")":soc;
+    }
+    static double percentValue(String value){
+        if(value==null||!value.endsWith("%"))return -1;
+        try{double v=Double.parseDouble(value.substring(0,value.length()-1));return v>=0&&v<=100?v:-1;}catch(RuntimeException e){return -1;}
+    }
+    static double heapPercent(Snapshot s){return percentValue(s.sections().getOrDefault("performance",Map.of()).get("Java heap load"));}
+    static Snapshot withHistory(Snapshot current,Collection<Snapshot> previous){
+        List<Snapshot> samples=new ArrayList<>(previous);samples.add(current);
+        Map<String,Map<String,String>> sections=new LinkedHashMap<>(current.sections());
+        Map<String,String> p=new LinkedHashMap<>(sections.get("performance"));
+        for(int seconds:new int[]{60,300}){
+            Instant since=current.time().minusSeconds(seconds);
+            var valid=samples.stream().filter(s->!s.time().isBefore(since)&&!s.time().isAfter(current.time())&&s.tps()>=0&&Double.isFinite(s.tps())).toList();
+            double avg=valid.size()<2?-1:valid.stream().mapToDouble(Snapshot::tps).average().orElse(-1);
+            put(p,"TPS sampled avg (up to "+seconds/60+" min)",dec(avg,""));
+        }
+        double peak=samples.stream().mapToDouble(Snapshot::mspt).filter(v->v>=0&&Double.isFinite(v)).max().orElse(-1);
+        put(p,"MSPT sample peak (recent history)",dec(peak," ms"));
+        sections.put("performance",Collections.unmodifiableMap(p));
+        return new Snapshot(current.time(),Collections.unmodifiableMap(sections),current.cpu(),current.ram(),current.tps(),current.mspt());
     }
     static double displayTps(double measured,double target){
         return measured>=0&&Double.isFinite(measured)&&target>0&&Double.isFinite(target)?Math.min(measured,target):measured;
@@ -278,6 +338,24 @@ final class Hardware {
 
     private long[] prevTotal,prevIdle;
     private List<String> coreUsage(){String data=read("/proc/stat");List<long[]> rows=new ArrayList<>();for(String line:data.split("\\R")){if(!line.matches("cpu[0-9]+\\s+.*"))continue;String[] a=line.trim().split("\\s+");long total=0,idle=0;boolean ok=true;for(int i=1;i<Math.min(a.length,9);i++){long x=parse(a[i]);if(x<0){ok=false;break;}total+=x;if(i==4||i==5)idle+=x;}if(ok)rows.add(new long[]{total,idle});}long[] t=new long[rows.size()],d=new long[rows.size()];List<String> out=new ArrayList<>();for(int i=0;i<rows.size();i++){t[i]=rows.get(i)[0];d[i]=rows.get(i)[1];long delta=prevTotal!=null&&prevTotal.length==t.length?t[i]-prevTotal[i]:0;out.add(delta>0?pct(Math.max(0,Math.min(100,100.0*(delta-d[i]+prevIdle[i])/delta))):NA);}prevTotal=t;prevIdle=d;return out;}
+    private long lastProcTime=-1,lastProcSample;
+    private double processCpuFallback(){
+        long now=System.nanoTime();
+        long used=-1;try{used=ProcessHandle.current().info().totalCpuDuration().map(java.time.Duration::toNanos).orElse(-1L);}catch(RuntimeException|LinkageError ignored){}
+        double value=lastProcTime>=0&&used>=lastProcTime&&now>lastProcSample
+            ?Math.min(100,100.0*(used-lastProcTime)/(now-lastProcSample)/Runtime.getRuntime().availableProcessors()):-1;
+        lastProcTime=used;lastProcSample=now;return value;
+    }
+    static int cpuListCount(String list){
+        if(list==null||list.isBlank())return -1;
+        BitSet ids=new BitSet();
+        try{for(String item:list.trim().split(",")){
+            String[] a=item.trim().split("-", -1);if(a.length>2)return -1;
+            int start=Integer.parseInt(a[0]),end=a.length==2?Integer.parseInt(a[1]):start;
+            if(start<0||end<start||end>65535)return -1;ids.set(start,end+1);
+        }}catch(RuntimeException e){return -1;}
+        return ids.cardinality()>0?ids.cardinality():-1;
+    }
     private long lastCpuTotal=-1,lastCpuIdle=-1;
     private double linuxCpuLoad(){
         String line=read("/proc/stat").lines().filter(s->s.startsWith("cpu ")).findFirst().orElse("");
@@ -340,7 +418,10 @@ final class Hardware {
         Object hal=desktopHardware();
         Object processor=call(hal,"getProcessor"),identifier=call(processor,"getProcessorIdentifier");
         Object memory=call(hal,"getMemory");
-        double cpu=-1;
+        double cpu=-1,processCpu=-1;
+        try{if(ext!=null)processCpu=ext.getProcessCpuLoad();}catch(RuntimeException|LinkageError ignored){}
+        processCpu=processCpu>=0&&processCpu<=1?processCpu*100:-1;
+        if(processCpu<0)processCpu=processCpuFallback();
         long total=-1,free=-1;
         if(ext!=null){
             try{cpu=ext.getCpuLoad();}catch(RuntimeException|LinkageError ignored){}
@@ -361,9 +442,12 @@ final class Hardware {
             if(mt>0&&mf>=0&&mf<=mt){total=mt;free=mf;}
             else if(total<=0&&mt>0)total=mt;
         }
-        if(WINDOWS&&(total<=0||free<0||free>total)){
-            long mt=kibibytes(parse(metrics.getOrDefault("ram.total",""))),mf=kibibytes(parse(metrics.getOrDefault("ram.free","")));
-            if(mt>0&&mf>=0&&mf<=mt){total=mt;free=mf;}
+        String ramSource=validMemory(total,free)?"JVM / OS":NA;
+        if(!WINDOWS&&procTotal==total&&procAvailable==free&&validMemory(total,free))ramSource="MemAvailable";
+        if(WINDOWS){
+            if(total<=0)total=kibibytes(parse(metrics.getOrDefault("ram.total","")));
+            long available=windowsAvailable(total,metrics);
+            if(available>=0){free=available;ramSource="Windows CIM";}
         }
         // On restricted Android, the JVM may report free pages, not reclaimable memory.
         // Do not label that as available or infer RAM pressure from it.
@@ -380,54 +464,60 @@ final class Hardware {
         int physical=physicalCores();
         put(m,"Physical cores",physical>0?Integer.toString(physical):first(positiveNumber(call(processor,"getPhysicalProcessorCount")),win.get("cpu.physical")));
         List<String> cores=coreUsage();
-        put(m,"Logical CPUs (OS)",!cores.isEmpty()?Integer.toString(cores.size()):first(positiveNumber(call(processor,"getLogicalProcessorCount")),win.get("cpu.logical")));
+        int online=cpuListCount(read("/sys/devices/system/cpu/online"));
+        put(m,"Logical CPUs (OS)",!cores.isEmpty()?Integer.toString(cores.size()):first(online>0?Integer.toString(online):NA,positiveNumber(call(processor,"getLogicalProcessorCount")),win.get("cpu.logical")));
+        if(online>0&&cores.isEmpty())put(m,"Logical CPU source","OS online CPU list");
         put(m,"CPUs available to JVM",Runtime.getRuntime().availableProcessors());
         long khz=maxFrequencyKHz(),mhz=parse(win.getOrDefault("cpu.mhz","")),hz=number(call(processor,"getMaxFreq"));
-        put(m,"Maximum frequency",dec(khz>0?khz/1e6:hz>0?hz/1e9:mhz>0?mhz/1e3:-1," GHz"));
+        put(m,WINDOWS?"Reported clock frequency":"Maximum frequency",dec(khz>0?khz/1e6:WINDOWS&&mhz>0?mhz/1e3:hz>0?hz/1e9:mhz>0?mhz/1e3:-1," GHz"));
+        if(WINDOWS)put(m,"Clock source","Windows reported clock; not measured boost");
         put(m,"CPU load",pct(cpu));
         for(int i=0;i<Math.min(cores.size(),128);i++)put(m,"Core "+i,cores.get(i));
         m=section(all,"gpu");
-        int i=0;
+        List<Gpu> devices=new ArrayList<>();
+        // Merge CIM and OSHI by reported name instead of dropping physical adapters when one source is partial.
+        List<Gpu> oshiGpus=new ArrayList<>();
         for(Object gpu:objects(call(hal,"getGraphicsCards"))){
-            String name=str(call(gpu,"getName"));
-            if(name.equals(NA))continue;
-            if(++i>32)break;
-            put(m,"GPU "+i,name);
+            String name=str(call(gpu,"getName"));if(name.equals(NA)||oshiGpus.size()>=32)continue;
             long vram=number(call(gpu,"getVRam"));
-            put(m,"VRAM "+i,bytes(vram>0?vram:-1));
-            put(m,"Driver / version "+i,call(gpu,"getVersionInfo"));
+            oshiGpus.add(new Gpu(name,gpuType(name,cpuModel),vram,str(call(gpu,"getVersionInfo")),"OSHI"));
         }
-        if(i==0)for(int n=1;n<=8;n++){
-            if(!win.containsKey("gpu."+n))continue;
-            i++;put(m,"GPU "+i,win.get("gpu."+n));put(m,"Driver / version "+i,win.get("driver."+n));
+        Set<String> cimNames=new HashSet<>();
+        for(int n=1;n<=8;n++){
+            String name=str(win.get("gpu."+n));if(name.equals(NA))continue;
+            cimNames.add(name.toLowerCase(Locale.ROOT));
+            var matches=oshiGpus.stream().filter(g->g.name().equalsIgnoreCase(name)).toList();
+            long count=win.entrySet().stream().filter(e->e.getKey().startsWith("gpu.")&&e.getValue().equalsIgnoreCase(name)).count();
+            Gpu old=matches.size()==1&&count==1?matches.get(0):null;
+            devices.add(new Gpu(name,gpuType(name,cpuModel),old==null?-1:old.vram(),first(win.get("driver."+n),old==null?NA:old.driver()),old==null?"Windows CIM":"Windows CIM / OSHI"));
         }
-        if(i==0)for(Path p:paths("/sys/class/drm")){
-            if(!p.getFileName().toString().matches("card[0-9]+"))continue;
-            if(i>=32)break;
+        for(Gpu g:oshiGpus)if(!cimNames.contains(g.name().toLowerCase(Locale.ROOT))&&devices.size()<32)devices.add(g);
+        if(devices.isEmpty())for(Path p:paths("/sys/class/drm")){
+            if(!p.getFileName().toString().matches("card[0-9]+")||devices.size()>=32)continue;
             String name=first(read(p+"/device/of_node/compatible"),read(p+"/device/of_node/name"));
             String vendor=read(p+"/device/vendor"),device=read(p+"/device/device");
             if(name.equals(NA)&&!vendor.isBlank()&&!device.isBlank())name="PCI "+vendor+":"+device;
             if(name.equals(NA))continue;
-            i++;put(m,"GPU "+i,name);
-            long vram=parse(read(p+"/device/mem_info_vram_total"));
-            put(m,"VRAM "+i,bytes(vram>0?vram:-1));
-            try{put(m,"Driver "+i,Files.readSymbolicLink(Path.of(p+"/device/driver")).getFileName());}
-            catch(IOException|RuntimeException ex){put(m,"Driver "+i,NA);}
+            String driver=NA;try{driver=str(Files.readSymbolicLink(Path.of(p+"/device/driver")).getFileName());}catch(IOException|RuntimeException ignored){}
+            devices.add(new Gpu(name,gpuType(name,cpuModel),parse(read(p+"/device/mem_info_vram_total")),driver,"Linux sysfs"));
         }
-        if(i==0&&knownDimensity700(androidModel,soc)){
-            put(m,"GPU 1","Arm Mali-G57 MC2");
-            put(m,"GPU source","Expected integrated GPU from known SoC, not measured");
-            put(m,"VRAM 1",NA);i=1;
-        }
-        if(i==0)put(m,"GPU",NA);
+        if(devices.isEmpty()&&knownDimensity700(androidModel,soc))
+            devices.add(new Gpu("Arm Mali-G57 MC2","Integrated (inferred)",-1,NA,"Inferred from known SoC"));
+        m.putAll(gpuFields(devices));
+        int i=0;
         m=section(all,"ram");
         put(m,"Total physical / visible RAM",bytes(total));
         put(m,"Available RAM",bytes(free));
         put(m,"Used RAM",bytes(total>=0&&free>=0&&free<=total?total-free:-1));
         put(m,"RAM load",pct(ram));
+        put(m,"Source",ram<0?NA:ramSource);
         m=section(all,"storage");i=0;
-        for(int n=1;n<=8;n++)if(win.containsKey("disk."+n))
-            put(m,"Disk "+(++i),first(win.get("disk."+n))+" / "+bytes(parse(win.getOrDefault("size."+n,""))));
+        int unknownDisks=0;
+        for(int n=1;n<=8;n++)if(win.containsKey("disk."+n)){
+            long size=parse(win.getOrDefault("size."+n,""));
+            if(size<=0){put(m,"Storage device (capacity unknown) "+(++unknownDisks),first(win.get("disk."+n)));continue;}
+            put(m,"Disk "+(++i),first(win.get("disk."+n))+" / "+bytes(size));
+        }
         if(i==0)for(Path p:paths("/sys/block")){
             String n=p.getFileName().toString();if(n.startsWith("loop")||n.startsWith("ram"))continue;
             if(++i>32)break;
@@ -455,6 +545,7 @@ final class Hardware {
         put(m,"Vendor",System.getProperty("java.vendor"));
         put(m,"Heap used",bytes(rt.totalMemory()-rt.freeMemory()));
         put(m,"Heap committed",bytes(rt.totalMemory()));put(m,"Heap maximum",bytes(rt.maxMemory()));
+        double heapLoad=rt.maxMemory()>0?100.0*(rt.totalMemory()-rt.freeMemory())/rt.maxMemory():-1;
         m=section(all,"network");
         put(m,"Connection type",WINDOWS?windowsLinkType():linuxLinkType(Path.of("/sys/class/net")));
         m=section(all,"temp");i=0;boolean cpuSensor=false;
@@ -483,7 +574,7 @@ final class Hardware {
         put(m,"Device uptime",duration(up));put(m,"Minecraft server uptime",duration(serverUptime));
         put(m,"Java process uptime",duration(ManagementFactory.getRuntimeMXBean().getUptime()/1000));
         m=section(all,"performance");put(m,"TPS (measured)",dec(tps,""));
-        put(m,"MSPT (server average)",dec(mspt," ms"));put(m,"CPU load",pct(cpu));put(m,"RAM load",pct(ram));
+        put(m,"MSPT (server average)",dec(mspt," ms"));put(m,"System CPU load",pct(cpu));put(m,"Java process CPU load",pct(processCpu));put(m,"RAM load",pct(ram));put(m,"Java heap load",pct(heapLoad));
         m=section(all,"battery");i=0;
         for(Path p:paths("/sys/class/power_supply")){
             if(!read(p+"/type").equalsIgnoreCase("Battery"))continue;
@@ -497,12 +588,128 @@ final class Hardware {
             if((cap<0||cap>100)&&state<0)continue;
             i++;put(m,"Battery "+i,pct(cap>=0&&cap<=100?cap:-1));put(m,"Status "+i,batteryStatus(state));
         }
-        if(i==0&&useTermuxBattery&&ANDROID){
+        if(useTermuxBattery&&ANDROID&&(i==0||m.values().stream().allMatch(NA::equals))){
             var b=termuxBatteryStatus();
             long cap=parse(b.getOrDefault("percentage",""));
             double temp=-1;try{temp=Double.parseDouble(b.getOrDefault("temperature",""));}catch(NumberFormatException ignored){}
             String status=b.getOrDefault("status","").toUpperCase(Locale.ROOT);
             if(cap>=0&&cap<=100||temp>0&&temp<100||Set.of("CHARGING","DISCHARGING","FULL","NOT_CHARGING").contains(status)){
+                if(i>0){m.clear();i=0;}
+                i++;put(m,"Battery "+i,pct(cap>=0&&cap<=100?cap:-1));
+                put(m,"Temperature "+i,temp>0&&temp<100?dec(temp," °C"):NA);
+                put(m,"Status "+i,Set.of("CHARGING","DISCHARGING","FULL","NOT_CHARGING").contains(status)?status:NA);
+                put(m,"Battery source","Termux:API");
+            }
+        }
+        if(i==0)put(m,"Battery",NA);
+        Map<String,Map<String,String>> frozen=new LinkedHashMap<>();all.forEach((k,v)->frozen.put(k,Collections.unmodifiableMap(v)));return new Snapshot(Instant.now(),Collections.unmodifiableMap(frozen),cpu,ram,tps,mspt);
+    }
+}            devices.add(new Gpu(name,gpuType(name,cpuModel),old==null?-1:old.vram(),first(win.get("driver."+n),old==null?NA:old.driver()),old==null?"Windows CIM":"Windows CIM / OSHI"));
+        }
+        for(Gpu g:oshiGpus)if(!cimNames.contains(g.name().toLowerCase(Locale.ROOT))&&devices.size()<32)devices.add(g);
+        if(devices.isEmpty())for(Path p:paths("/sys/class/drm")){
+            if(!p.getFileName().toString().matches("card[0-9]+")||devices.size()>=32)continue;
+            String name=first(read(p+"/device/of_node/compatible"),read(p+"/device/of_node/name"));
+            String vendor=read(p+"/device/vendor"),device=read(p+"/device/device");
+            if(name.equals(NA)&&!vendor.isBlank()&&!device.isBlank())name="PCI "+vendor+":"+device;
+            if(name.equals(NA))continue;
+            String driver=NA;try{driver=str(Files.readSymbolicLink(Path.of(p+"/device/driver")).getFileName());}catch(IOException|RuntimeException ignored){}
+            devices.add(new Gpu(name,gpuType(name,cpuModel),parse(read(p+"/device/mem_info_vram_total")),driver,"Linux sysfs"));
+        }
+        if(devices.isEmpty()&&knownDimensity700(androidModel,soc))
+            devices.add(new Gpu("Arm Mali-G57 MC2","Integrated (inferred)",-1,NA,"Inferred from known SoC"));
+        m.putAll(gpuFields(devices));
+        int i=0;
+        m=section(all,"ram");
+        put(m,"Total physical / visible RAM",bytes(total));
+        put(m,"Available RAM",bytes(free));
+        put(m,"Used RAM",bytes(total>=0&&free>=0&&free<=total?total-free:-1));
+        put(m,"RAM load",pct(ram));
+        put(m,"Source",ram<0?NA:ramSource);
+        m=section(all,"storage");i=0;
+        int unknownDisks=0;
+        for(int n=1;n<=8;n++)if(win.containsKey("disk."+n)){
+            long size=parse(win.getOrDefault("size."+n,""));
+            if(size<=0){put(m,"Storage device (capacity unknown) "+(++unknownDisks),first(win.get("disk."+n)));continue;}
+            put(m,"Disk "+(++i),first(win.get("disk."+n))+" / "+bytes(size));
+        }
+        if(i==0)for(Path p:paths("/sys/block")){
+            String n=p.getFileName().toString();if(n.startsWith("loop")||n.startsWith("ram"))continue;
+            if(++i>32)break;
+            long sectors=parse(read(p+"/size"));
+            put(m,"Disk "+i,n+" / "+first(read(p+"/device/model"),read(p+"/device/name"))+" / "+bytes(sectors>=0&&sectors<=Long.MAX_VALUE/512?sectors*512:-1));
+        }
+        try{FileStore fs=Files.getFileStore(Path.of(".").toAbsolutePath());put(m,"Server filesystem total",bytes(fs.getTotalSpace()));put(m,"Server filesystem available",bytes(fs.getUsableSpace()));}
+        catch(IOException|RuntimeException ex){put(m,"Server filesystem",NA);}
+        m=section(all,"motherboard");
+        put(m,"Manufacturer",first(win.get("board.vendor"),read("/sys/class/dmi/id/board_vendor")));
+        put(m,"Model",first(win.get("board.model"),read("/sys/class/dmi/id/board_name")));
+        m=section(all,"device");
+        put(m,"Manufacturer",first(prop("ro.product.manufacturer"),win.get("device.vendor"),read("/sys/class/dmi/id/sys_vendor")));
+        put(m,"Model",first(prop("ro.product.model"),read("/proc/device-tree/model"),read("/sys/firmware/devicetree/base/model"),win.get("device.model"),read("/sys/class/dmi/id/product_name")));
+        put(m,"SoC",first(prop("ro.soc.model"),read("/sys/devices/soc0/soc_id"),read("/proc/device-tree/compatible")));
+        m=section(all,"os");
+        String release=read("/etc/os-release");
+        String pretty=Arrays.stream(release.split("\\R")).filter(s->s.startsWith("PRETTY_NAME=")).map(s->s.substring(12).replace("\"","")).findFirst().orElse("");
+        String android=prop("ro.build.version.release");
+        put(m,"Operating system",first(android.isBlank()?"":"Android "+android,pretty,win.get("os.name"),System.getProperty("os.name")));
+        put(m,"Kernel / OS version",System.getProperty("os.version"));
+        put(m,"Architecture",System.getProperty("os.arch"));
+        m=section(all,"java");Runtime rt=Runtime.getRuntime();
+        put(m,"Minecraft target","26.2");put(m,"Java",System.getProperty("java.version"));
+        put(m,"Vendor",System.getProperty("java.vendor"));
+        put(m,"Heap used",bytes(rt.totalMemory()-rt.freeMemory()));
+        put(m,"Heap committed",bytes(rt.totalMemory()));put(m,"Heap maximum",bytes(rt.maxMemory()));
+        double heapLoad=rt.maxMemory()>0?100.0*(rt.totalMemory()-rt.freeMemory())/rt.maxMemory():-1;
+        m=section(all,"network");
+        put(m,"Connection type",WINDOWS?windowsLinkType():linuxLinkType(Path.of("/sys/class/net")));
+        m=section(all,"temp");i=0;boolean cpuSensor=false;
+        for(Path p:paths("/sys/class/thermal")){
+            if(!p.getFileName().toString().startsWith("thermal_zone"))continue;
+            long v=parse(read(p+"/temp"));String type=read(p+"/type");
+            if(v>0&&v<200000){
+                put(m,"Sensor "+(++i)+" ("+first(type)+")",dec(v/1000.0," °C"));
+                String label=type.toLowerCase(Locale.ROOT);
+                if(!cpuSensor&&(label.contains("cpu")||label.contains("x86_pkg"))){
+                    put(m,"CPU temperature",dec(v/1000.0," °C"));cpuSensor=true;
+                }
+            }
+        }
+        if(!cpuSensor)for(Path p:paths("/sys/class/hwmon")){
+            String chip=read(p+"/name").toLowerCase(Locale.ROOT);
+            if(!Set.of("coretemp","k10temp","zenpower","cpu_thermal").contains(chip))continue;
+            long v=parse(read(p+"/temp1_input"));
+            if(v>0&&v<200000){put(m,"CPU temperature",dec(v/1000.0," °C"));cpuSensor=true;break;}
+        }
+        if(!cpuSensor){double temp=dbl(call(call(hal,"getSensors"),"getCpuTemperature"));put(m,"CPU temperature",temp>0&&temp<200?dec(temp," °C"):NA);}
+        m=section(all,"uptime");
+        long up=-1,boot=parse(win.getOrDefault("os.boot",""));
+        if(boot>0)up=Math.max(0,Instant.now().getEpochSecond()-boot);
+        else try{up=(long)Double.parseDouble(read("/proc/uptime").split("\\s+")[0]);}catch(RuntimeException ignored){}
+        put(m,"Device uptime",duration(up));put(m,"Minecraft server uptime",duration(serverUptime));
+        put(m,"Java process uptime",duration(ManagementFactory.getRuntimeMXBean().getUptime()/1000));
+        m=section(all,"performance");put(m,"TPS (measured)",dec(tps,""));
+        put(m,"MSPT (server average)",dec(mspt," ms"));put(m,"System CPU load",pct(cpu));put(m,"Java process CPU load",pct(processCpu));put(m,"RAM load",pct(ram));put(m,"Java heap load",pct(heapLoad));
+        m=section(all,"battery");i=0;
+        for(Path p:paths("/sys/class/power_supply")){
+            if(!read(p+"/type").equalsIgnoreCase("Battery"))continue;
+            long cap=parse(read(p+"/capacity"));put(m,"Battery "+(++i),pct(cap>=0&&cap<=100?cap:-1));
+            put(m,"Status "+i,read(p+"/status"));
+            long bt=parse(read(p+"/temp"));put(m,"Temperature "+i,bt>0&&bt<1000?dec(bt/10.0," °C"):NA);
+        }
+        if(i==0&&WINDOWS)for(int n=1;n<=4;n++){
+            long cap=parse(metrics.getOrDefault("battery."+n,""));
+            long state=parse(metrics.getOrDefault("status."+n,""));
+            if((cap<0||cap>100)&&state<0)continue;
+            i++;put(m,"Battery "+i,pct(cap>=0&&cap<=100?cap:-1));put(m,"Status "+i,batteryStatus(state));
+        }
+        if(useTermuxBattery&&ANDROID&&(i==0||m.values().stream().allMatch(NA::equals))){
+            var b=termuxBatteryStatus();
+            long cap=parse(b.getOrDefault("percentage",""));
+            double temp=-1;try{temp=Double.parseDouble(b.getOrDefault("temperature",""));}catch(NumberFormatException ignored){}
+            String status=b.getOrDefault("status","").toUpperCase(Locale.ROOT);
+            if(cap>=0&&cap<=100||temp>0&&temp<100||Set.of("CHARGING","DISCHARGING","FULL","NOT_CHARGING").contains(status)){
+                if(i>0){m.clear();i=0;}
                 i++;put(m,"Battery "+i,pct(cap>=0&&cap<=100?cap:-1));
                 put(m,"Temperature "+i,temp>0&&temp<100?dec(temp," °C"):NA);
                 put(m,"Status "+i,Set.of("CHARGING","DISCHARGING","FULL","NOT_CHARGING").contains(status)?status:NA);

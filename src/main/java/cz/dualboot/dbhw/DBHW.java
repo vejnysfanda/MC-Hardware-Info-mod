@@ -32,7 +32,7 @@ public final class DBHW implements ModInitializer {
     private volatile boolean publicActive=false;
     private long lastCollect;
     private static final List<String> COMMANDS=new ArrayList<>(Hardware.SECTIONS);
-    static {COMMANDS.addAll(List.of("all","html","help","reload"));}
+    static {COMMANDS.addAll(List.of("vgpu","status","version","debug","all","html","help","reload"));}
     @Override public void onInitialize(){
         try{config=Config.load(DIR.resolve("config.properties"));}catch(Exception e){LOG.error("DBHW configuration invalid; using safe defaults",e);}
         CommandRegistrationCallback.EVENT.register((dispatcher,registry,environment)->{
@@ -45,11 +45,11 @@ public final class DBHW implements ModInitializer {
         ServerLifecycleEvents.SERVER_STOPPING.register(server->stop());
     }
     private boolean op(CommandSourceStack s){return Commands.<CommandSourceStack>hasPermission(Commands.LEVEL_GAMEMASTERS).test(s);}
-    private boolean allowed(CommandSourceStack s,String key){return op(s)||(!Set.of("all","html","reload").contains(key)&&config.publicSections.contains(key));}
+    private boolean allowed(CommandSourceStack s,String key){String section=switch(key){case "vgpu"->"gpu";case "status"->"performance";case "version"->"help";default->key;};return op(s)||(!Set.of("all","html","reload","debug").contains(key)&&config.publicSections.contains(section));}
     private void start(MinecraftServer server){started=System.nanoTime();lastTickSample=started;ticks=0;lastCollect=0;publicActive=false; history.clear(); snapshot=null;tps=-1;mspt=-1;worker=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"DBHW hardware sampler");t.setDaemon(true);return t;});worker.scheduleWithFixedDelay(()->{try{long now=System.nanoTime();if(lastCollect!=0&&now-lastCollect<TimeUnit.SECONDS.toNanos(config.interval))return;lastCollect=now;sample();Config c=config;if(publicActive&&c.publish&&c.live)Report.publish(snapshot,c,List.copyOf(history));}catch(Exception|LinkageError e){LOG.warn("DBHW sampling/publication failed",e);}},0,1,TimeUnit.SECONDS);}
     private void stop(){var w=worker;worker=null;if(w!=null)w.shutdownNow();}
     private void tick(MinecraftServer s){ticks++;long now=System.nanoTime();long delta=now-lastTickSample;if(delta>=TimeUnit.SECONDS.toNanos(5)){double measured=ticks*1e9/delta;Object manager=Hardware.call(s,"tickRateManager");double target=Hardware.dbl(Hardware.call(manager,"tickrate"));if(target<=0)target=20;boolean sprint=Boolean.TRUE.equals(Hardware.call(manager,"isSprinting"));tps=sprint?measured:Hardware.displayTps(measured,target);ticks=0;lastTickSample=now;Object v=Hardware.call(s,"getAverageTickTimeNanos");double n=Hardware.dbl(v);mspt=n<0?-1:n/1e6;}}
-    private void sample(){if(hardware==null)hardware=new Hardware();snapshot=hardware.collect(tps,mspt,Math.max(0,(System.nanoTime()-started)/1_000_000_000L),config.termuxBatteryApi);history.addLast(snapshot);while(history.size()>60)history.removeFirst();}
+    private void sample(){if(hardware==null)hardware=new Hardware();while(history.size()>=60)history.removeFirst();snapshot=Hardware.withHistory(hardware.collect(tps,mspt,Math.max(0,(System.nanoTime()-started)/1_000_000_000L),config.termuxBatteryApi),history);history.addLast(snapshot);}
     private static void send(CommandSourceStack s,String text){s.sendSuccess(()->Component.literal(text),false);}
     private static void header(CommandSourceStack s,String text){s.sendSuccess(()->Component.literal("━━ "+text+" ━━").withStyle(ChatFormatting.AQUA,ChatFormatting.BOLD),false);}
     private static void line(CommandSourceStack s,String key,String value){s.sendSuccess(()->Component.literal(key+": ").withStyle(ChatFormatting.GRAY).append(Component.literal(value).withStyle(ChatFormatting.WHITE)),false);}
@@ -57,9 +57,24 @@ public final class DBHW implements ModInitializer {
         if(key.equals("help")){header(s,"DBHW commands");if(allowed(s,"overview"))send(s,"/hw - overview");for(String cmd:COMMANDS)if(allowed(s,cmd))send(s,"/hw "+cmd);return 1;}
         if(key.equals("reload")){try{Config next=Config.load(DIR.resolve("config.properties"));Config old=config;config=next;publicActive=false;var w=worker;if(w!=null)w.execute(()->{try{publicActive=false;if(old.publish)Files.deleteIfExists(Report.publicFile(old));}catch(Exception e){LOG.warn("Could not remove previous public report",e);}});send(s,"DBHW configuration reloaded. Run /hw html again to publish.");return 1;}catch(Exception e){s.sendFailure(Component.literal("DBHW reload failed; previous settings retained."));LOG.warn("DBHW reload failed",e);return 0;}}
         if(key.equals("html"))return html(s);
+        if(key.equals("version")){header(s,"HW Info / VERSION");line(s,"Version",FabricLoader.getInstance().getModContainer("dbhw").map(m->m.getMetadata().getVersion().getFriendlyString()).orElse("0.1.0-alpha.5"));line(s,"Minecraft target","26.2");line(s,"Platform",System.getProperty("os.name")+" / "+System.getProperty("os.arch"));return 1;}
         Hardware.Snapshot snap=snapshot;if(snap==null){send(s,"DBHW is collecting its first hardware sample. Try again shortly.");return 0;}
         header(s,config.name+" / "+key.toUpperCase(Locale.ROOT));
-        if(key.equals("overview")){for(String k:List.of("device","cpu","gpu","ram","os","performance")){if(!allowed(s,k))continue;var m=snap.sections().get(k);switch(k){case "device"->line(s,"Device",m.getOrDefault("Model",Hardware.NA));case "cpu"->line(s,"CPU",m.getOrDefault("Model",Hardware.NA));case "gpu"->line(s,"GPU",m.getOrDefault("GPU 1",m.getOrDefault("GPU",Hardware.NA)));case "ram"->line(s,"RAM",m.getOrDefault("Total physical / visible RAM",Hardware.NA));case "os"->line(s,"OS",m.getOrDefault("Operating system",Hardware.NA));case "performance"->{line(s,"TPS",Hardware.dec(snap.tps(),""));line(s,"MSPT",Hardware.dec(snap.mspt()," ms"));}}}}
+        if(key.equals("overview")){for(String k:List.of("device","cpu","gpu","ram","os","performance")){if(!allowed(s,k))continue;var m=snap.sections().get(k);switch(k){case "device"->line(s,"Device",m.getOrDefault("Model",Hardware.NA));case "cpu"->line(s,"CPU",m.getOrDefault("Model",Hardware.NA));case "gpu"->line(s,"GPU",Hardware.overviewGpu(m));case "ram"->line(s,"RAM",m.getOrDefault("Total physical / visible RAM",Hardware.NA));case "os"->line(s,"OS",m.getOrDefault("Operating system",Hardware.NA));case "performance"->{line(s,"TPS",Hardware.dec(snap.tps(),""));line(s,"MSPT",Hardware.dec(snap.mspt()," ms"));}}}}
+        else if(key.equals("vgpu"))Hardware.virtualGpuFields(snap.sections().get("gpu")).forEach((a,b)->line(s,a,b));
+        else if(key.equals("status"))snap.sections().get("performance").forEach((a,b)->line(s,a,b));
+        else if(key.equals("debug")){
+            line(s,"Platform",snap.sections().get("os").getOrDefault("Operating system",Hardware.NA));
+            line(s,"RAM source",snap.sections().get("ram").getOrDefault("Source",Hardware.NA));
+            line(s,"Termux battery API enabled",Boolean.toString(config.termuxBatteryApi));
+            line(s,"Sampling interval",config.interval+" s");
+            int missing=0;
+            for(var section:snap.sections().entrySet())for(var value:section.getValue().entrySet())if(value.getValue().equals(Hardware.NA)){
+                missing++;if(missing<=60)line(s,section.getKey()+" / "+value.getKey(),"Unavailable (unsupported, restricted or probe failed)");
+            }
+            line(s,"Unavailable fields",Integer.toString(missing));
+            send(s,"N/A does not identify a specific failure; no permissions are bypassed.");
+        }
         else if(key.equals("all")){snap.sections().forEach((k,v)->{header(s,k.toUpperCase(Locale.ROOT));v.forEach((a,b)->line(s,a,b));});}
         else snap.sections().get(key).forEach((a,b)->line(s,a,b));
         line(s,"Sample",snap.time().toString());return 1;

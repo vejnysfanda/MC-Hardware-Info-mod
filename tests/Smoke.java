@@ -13,8 +13,21 @@ public class Smoke {
   String batteryJson="{\"percentage\":86,\"temperature\":34.5,\"status\":\"CHARGING\"}";
   if(!Hardware.jsonBatteryField(batteryJson,"percentage").equals("86")||!Hardware.jsonBatteryField(batteryJson,"temperature").equals("34.5")||!Hardware.jsonBatteryField(batteryJson,"status").equals("CHARGING")||!Hardware.jsonBatteryField(batteryJson,"other").isEmpty())throw new AssertionError("battery parsing");
   if(!Hardware.batteryStatus(6).equals("Charging")||!Hardware.batteryStatus(-1).equals("N/A"))throw new AssertionError("battery status");
+  String cpu="AMD Ryzen 5 7535HS with Radeon Graphics";
+  var g=Hardware.gpuFields(List.of(
+    new Hardware.Gpu("Meta Virtual Monitor",Hardware.gpuType("Meta Virtual Monitor",cpu),-1,"5.3","CIM"),
+    new Hardware.Gpu("AMD Radeon(TM) Graphics",Hardware.gpuType("AMD Radeon(TM) Graphics",cpu),-1,"1","CIM"),
+    new Hardware.Gpu("NVIDIA GeForce RTX 3050 Laptop GPU",Hardware.gpuType("NVIDIA GeForce RTX 3050 Laptop GPU",cpu),4294967296L,"2","OSHI")));
+  if(!Hardware.overviewGpu(g).startsWith("NVIDIA")||!g.get("vGPU 1").equals("Meta Virtual Monitor")||!g.get("GPU 2").startsWith("AMD")||!g.get("VRAM 1").equals("4.00 GiB"))throw new AssertionError("GPU ordering / classification");
+  if(!Hardware.virtualGpuFields(g).get("vGPU 1").equals("Meta Virtual Monitor")||Hardware.virtualGpuFields(g).containsKey("GPU 1"))throw new AssertionError("virtual GPU view");
+  if(!Hardware.overviewGpu(Hardware.gpuFields(List.of(new Hardware.Gpu("Meta Virtual Monitor","Virtual / display adapter",-1,"N/A","CIM")))).contains("virtual/display"))throw new AssertionError("virtual only");
+  if(Hardware.cpuListCount("0-3,6,8-9")!=7||Hardware.cpuListCount("0-3,2-5")!=6||Hardware.cpuListCount("broken")!=-1)throw new AssertionError("CPU list");
+  if(Hardware.windowsAvailable(10000,Map.of("ram.available","5000"))!=5000||Hardware.windowsAvailable(10000,Map.of("ram.available","10001"))!=-1||Hardware.windowsAvailable(1048576,Map.of("ram.total","1024","ram.free","512"))!=524288)throw new AssertionError("Windows available memory");
   var h=new Hardware();var s=h.collect(20,12.5,60);if(!s.sections().keySet().containsAll(Hardware.SECTIONS))throw new AssertionError("missing section");
   var p=new Properties();p.setProperty("serverName","<script>alert(1)</script>");var c=new Config(p);String privateHtml=Report.render(s,c,false),publicHtml=Report.render(s,c,true);
+  if(!privateHtml.contains("TPS history")||!privateHtml.contains("MSPT history")||!privateHtml.contains("Java heap history"))throw new AssertionError("new trends");
+  var rolling=Hardware.withHistory(s,List.of(s));
+  if(!rolling.sections().get("performance").get("TPS sampled avg (up to 1 min)").equals("20.00"))throw new AssertionError("rolling samples");
   if(privateHtml.contains("<script>")||!privateHtml.contains("&lt;script&gt;"))throw new AssertionError("escaping");
   if(publicHtml.contains("<h2>network</h2>")||publicHtml.contains("<h2>motherboard</h2>"))throw new AssertionError("privacy");
   p.setProperty("publicSections","network,cpu");var networkAllowed=new Config(p);
