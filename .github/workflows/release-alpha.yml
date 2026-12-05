@@ -76,3 +76,5 @@ jobs:
               --title "DBHW 0.1.0-alpha.5 | Fabric 26.2 | GPU classification and diagnostics" \
               --notes "Separate GPU and vGPU entries with physical-first overview, Windows available-memory fallback, logical CPU list and Java process CPU usage, improved storage and clock labels, status/version/debug commands, sampled TPS/MSPT and HTML histories. Network privacy preserved; no new listening port. Private download links deferred. Fabric 26.2, Java 25. Linux and Windows smoke checks gate publication. Runtime testing on actual devices is still needed. Replace old JAR and preserve configuration."
           fi
+
+# Retry alpha 5 publication after removing duplicated Java source tail.
