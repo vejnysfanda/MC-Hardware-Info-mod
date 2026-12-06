@@ -2,7 +2,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE) [![Alpha release](https://img.shields.io/github/v/release/vejnysfanda/MC-Hardware-Info-mod?include_prereleases)](https://github.com/vejnysfanda/MC-Hardware-Info-mod/releases) [![Modrinth](https://img.shields.io/badge/Modrinth-HW%20Info-1BD96A?logo=modrinth&logoColor=white)](https://modrinth.com/mod/hw-info)
 
-**0.1.0-alpha.5 · Fabric · Minecraft Java 26.2 · dedicated server**
+**0.1.0-alpha.6 · Fabric · Minecraft Java 26.2 · dedicated server**
 
 Server-side hardware diagnostics. Players do not need a mod. Reads the server's visible hardware, not the client's. No external telemetry and no new listening port.
 
@@ -21,7 +21,7 @@ Project page: [HW Info on Modrinth](https://modrinth.com/mod/hw-info) · [GitHub
 
 ### GitHub Actions (recommended)
 1. Open **Actions → Build DBHW → Run workflow** (pushes also trigger the workflow).
-2. Once green, download artifact `DBHW-Fabric-26.2`, extract it, and use `dualboot-hardware-info-0.1.0-alpha.5.jar` (not the `-sources.jar`).
+2. Once green, download artifact `DBHW-Fabric-26.2`, extract it, and use `dualboot-hardware-info-0.1.0-alpha.6.jar` (not the `-sources.jar`).
 3. Stop your Minecraft 26.2 Fabric server, put the JAR in `mods/`, keep Fabric API installed, start the server. Use Java 25.
 4. Run `/hw`, `/hw CPU`, `/hw help` and (as operator) `/hw all`, `/hw html`.
 
@@ -29,6 +29,15 @@ Project page: [HW Info on Modrinth](https://modrinth.com/mod/hw-info) · [GitHub
 Install JDK 25 and Gradle 9.5.1, then in the project directory run `gradle build`. Output in `build/libs/`. Gradle wrapper is not bundled; optionally generate it with `gradle wrapper --gradle-version 9.5.1`. Build requires network access to Minecraft/Fabric/Maven repositories.
 
 Versions: Minecraft 26.2, Fabric Loader 0.19.3, Fabric API 0.155.2+26.2, Loom 1.17.2, Gradle 9.5.1. DBHW optionally reuses Minecraft's bundled OSHI for selected desktop CPU, memory, GPU and temperature queries; no additional native library is bundled. DBHW never initializes OSHI on Android/Termux. JVM metrics, Linux/Android `/proc`, selected `/sys` files, Android `getprop` and bounded local Windows CIM queries provide fallbacks. Network type is detected separately and never via OSHI. Minecraft and other mods may make their own queries.
+
+## Changes in alpha 6 – The RAM Strikes Back
+
+- Independent Windows ComputerInfo physical-memory probe (total and available from a single host API), separate from CIM/battery queries. Cached for 20 seconds; timeout and invalid data retain existing fallbacks. Host memory can differ from JVM/container limits.
+- Optional NVIDIA SMI query on recognized NVIDIA GPU systems, using installed tools at standard system paths only. Reads GPU model and total framebuffer memory; no serial, UUID or bus address. Bounded execution, cached 10 minutes, exact and unambiguous model matching only. If unavailable, existing GPU data is retained.
+- Debug shows native and CIM memory-probe outcomes and NVIDIA probe status, without raw command output. Windows SoC is not counted as a failure. Exact permission failures are not inferred from missing data.
+- HTML adds Java process CPU history and timestamp-based UTC axes. Existing local/public report behavior and permission filtering are unchanged.
+- Android platform label in `/hw version` is unchanged. Android Wi-Fi, temperature and private report download links remain open work.
+- Alpha 5 was runtime-tested on Android 14 ARM64 and Windows 11 x64 by the project owner. Alpha 6 requires new device testing.
 
 ## Changes in alpha 5
 
@@ -62,7 +71,7 @@ Subcommands are case-insensitive (`/hw CPU` = `/hw cpu`); TAB suggestions are pe
 
 ## HTML report / Squaremap
 
-Default `/hw html` creates a **private local file** `config/dbhw/report.html` on the server. Copy it to your device and open in a browser. It contains all collected sections and recent CPU/RAM/TPS/MSPT/Java heap trends (up to 60 samples). It does not expose a public URL by default.
+Default `/hw html` creates a **private local file** `config/dbhw/report.html` on the server. Copy it to your device and open in a browser. It contains all collected sections and recent CPU/RAM/TPS/MSPT/Java heap/Java process CPU trends (up to 60 samples). It does not expose a public URL by default.
 
 **Dualboot Gaming test server:** HW Info's HTML report is configured to use the same HTTP port and existing web server as Squaremap on our test server. This avoids opening a fourth port alongside the Minecraft server, Simple Voice Chat and the map. HW Info does not start a separate web server. This is our test-server configuration, not a requirement or default port for other servers.
 
@@ -82,7 +91,7 @@ Public HTML is accessible to anyone who can reach the map URL, not only Minecraf
 
 ## Status / limitations
 
-- Experimental alpha. Alpha 3 and Alpha 4 were tested by the project owner on Android ARM64 and Windows 11; alpha 5 needs new runtime testing. Release workflow publishes binaries only after build and smoke checks pass.
+- Experimental alpha. Alpha 3, Alpha 4 and Alpha 5 were tested by the project owner on Android ARM64 and Windows 11; alpha 6 needs new runtime testing. Release workflow publishes binaries only after build and smoke checks pass.
 - Windows x64, Linux x64/ARM64 and Android/Termux ARM64 are intended targets; each new version needs runtime testing. Missing/restricted data is N/A. Android may deny access to system files without root; DBHW does not bypass restrictions. Linux GPU names may be PCI identifiers. Windows CIM inventory retries incomplete queries and caches complete inventory; battery and RAM fallbacks are sampled periodically. Windows per-core load and CPU temperature may still be unavailable. macOS may use selected desktop hardware queries but network type is N/A.
 - Hardware is sampled off the Minecraft tick thread. TPS is measured over at least five seconds and capped at the target outside detected sprinting; MSPT comes from the game if its getter is available. The first sample may lack performance data. Network reports only active Wi-Fi/Ethernet link types; DBHW does not explicitly request MAC/IP addresses, BSSID, SSID, routing tables or Wi-Fi configuration. Linux/Android reads only link status and type; Windows queries only selected medium/status properties via local CIM. If unavailable, the value is N/A. Underlying OS/library implementations and other Minecraft components are outside DBHW's control. JVM RAM is separate from system-visible RAM. No historical persistence; graphs reset on restart.
 - No separate web service, no auto-upload of hardware data. GitHub Releases contains pre-releases; an installable JAR is attached only after the release build and smoke test succeed.

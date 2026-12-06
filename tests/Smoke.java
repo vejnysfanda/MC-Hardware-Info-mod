@@ -23,9 +23,16 @@ public class Smoke {
   if(!Hardware.overviewGpu(Hardware.gpuFields(List.of(new Hardware.Gpu("Meta Virtual Monitor","Virtual / display adapter",-1,"N/A","CIM")))).contains("virtual/display"))throw new AssertionError("virtual only");
   if(Hardware.cpuListCount("0-3,6,8-9")!=7||Hardware.cpuListCount("0-3,2-5")!=6||Hardware.cpuListCount("broken")!=-1)throw new AssertionError("CPU list");
   if(Hardware.windowsAvailable(10000,Map.of("ram.available","5000"))!=5000||Hardware.windowsAvailable(10000,Map.of("ram.available","10001"))!=-1||Hardware.windowsAvailable(1048576,Map.of("ram.total","1024","ram.free","512"))!=524288)throw new AssertionError("Windows available memory");
+  var nativePair=Hardware.nativeMemoryPair(Map.of("native.total","34359738368","native.available","8589934592"));
+  if(nativePair[0]!=34359738368L||nativePair[1]!=8589934592L)throw new AssertionError("Windows native RAM pair");
+  if(Hardware.nativeMemoryPair(Map.of("native.total","1","native.available","2"))[0]!=-1)throw new AssertionError("invalid native RAM pair");
+  var nv=Hardware.parseNvidiaMemory("NVIDIA GeForce RTX 3050 Laptop GPU, 4096\nNVIDIA GeForce RTX 3060, [N/A]\nDuplicate, 1024\nDuplicate, 2048");
+  if(nv.size()!=1||!Objects.equals(nv.get("nvidia geforce rtx 3050 laptop gpu"),4294967296L))throw new AssertionError("NVIDIA memory parse / ambiguity");
+  var upgraded=Hardware.applyNvidiaMemory(List.of(new Hardware.Gpu("NVIDIA GeForce RTX 3050 Laptop GPU","Dedicated (inferred)",-1,"N/A","CIM")),nv);
+  if(upgraded.get(0).vram()!=4294967296L)throw new AssertionError("NVIDIA exact model match");
   var h=new Hardware();var s=h.collect(20,12.5,60);if(!s.sections().keySet().containsAll(Hardware.SECTIONS))throw new AssertionError("missing section");
   var p=new Properties();p.setProperty("serverName","<script>alert(1)</script>");var c=new Config(p);String privateHtml=Report.render(s,c,false),publicHtml=Report.render(s,c,true);
-  if(!privateHtml.contains("TPS history")||!privateHtml.contains("MSPT history")||!privateHtml.contains("Java heap history"))throw new AssertionError("new trends");
+  if(!privateHtml.contains("TPS history")||!privateHtml.contains("MSPT history")||!privateHtml.contains("Java heap history")||!privateHtml.contains("Java process CPU history"))throw new AssertionError("new trends");
   var rolling=Hardware.withHistory(s,List.of(s));
   if(!rolling.sections().get("performance").get("TPS sampled avg (up to 1 min)").equals("20.00"))throw new AssertionError("rolling samples");
   if(privateHtml.contains("<script>")||!privateHtml.contains("&lt;script&gt;"))throw new AssertionError("escaping");

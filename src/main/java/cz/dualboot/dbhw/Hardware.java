@@ -94,6 +94,66 @@ final class Hardware {
         if(result.isEmpty())result.put("vGPU",NA);
         return result;
     }
+    // Only query model and total framebuffer memory. No UUID, serial or PCI address.
+    static Map<String,Long> parseNvidiaMemory(String csv){
+        Map<String,Long> values=new LinkedHashMap<>();
+        Set<String> ambiguous=new HashSet<>();
+        for(String line:csv.split("\\R")){
+            int comma=line.lastIndexOf(',');if(comma<1)continue;
+            String name=line.substring(0,comma).trim().toLowerCase(Locale.ROOT);
+            long mib=parse(line.substring(comma+1));
+            if(name.isBlank()||mib<=0||mib>Long.MAX_VALUE/1048576)continue;
+            if(values.containsKey(name))ambiguous.add(name);
+            else values.put(name,mib*1048576);
+        }
+        ambiguous.forEach(values::remove);
+        return values;
+    }
+    private long lastNvidia;
+    private Map<String,Long> nvidiaMemory=Map.of();
+    private String nvidiaProbe="Not applicable";
+    private Map<String,Long> nvidiaMemory(){
+        if(ANDROID)return Map.of();
+        long now=System.nanoTime();
+        if(lastNvidia!=0&&now-lastNvidia<java.util.concurrent.TimeUnit.MINUTES.toNanos(10))return nvidiaMemory;
+        lastNvidia=now;nvidiaMemory=Map.of();nvidiaProbe="Tool not found";
+        List<Path> candidates=new ArrayList<>();
+        if(WINDOWS){
+            String root=System.getenv("SystemRoot"),programs=System.getenv("ProgramFiles");
+            if(root!=null&&!root.isBlank())candidates.add(Path.of(root,"System32","nvidia-smi.exe"));
+            if(programs!=null&&!programs.isBlank())candidates.add(Path.of(programs,"NVIDIA Corporation","NVSMI","nvidia-smi.exe"));
+        }else{candidates.add(Path.of("/usr/bin/nvidia-smi"));candidates.add(Path.of("/usr/local/bin/nvidia-smi"));}
+        Path exe=candidates.stream().filter(p->p.isAbsolute()&&Files.isRegularFile(p)&&Files.isExecutable(p)).findFirst().orElse(null);
+        if(exe==null)return nvidiaMemory;
+        Process p=null;Path out=null;
+        try{
+            out=Files.createTempFile("dbhw-vram-",".txt");
+            p=new ProcessBuilder(exe.toString(),"--query-gpu=name,memory.total","--format=csv,noheader,nounits")
+                .redirectOutput(out.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            if(!p.waitFor(5,java.util.concurrent.TimeUnit.SECONDS)){nvidiaProbe="Timed out";return nvidiaMemory;}
+            if(p.exitValue()!=0){nvidiaProbe="Driver query failed";return nvidiaMemory;}
+            nvidiaMemory=Map.copyOf(parseNvidiaMemory(read(out.toString())));
+            nvidiaProbe=nvidiaMemory.isEmpty()?"No unambiguous memory values":"Valid query";
+        }catch(InterruptedException ex){Thread.currentThread().interrupt();nvidiaProbe="Interrupted";}
+        catch(IOException|RuntimeException ex){nvidiaProbe="Query unavailable";}
+        finally{
+            if(p!=null&&p.isAlive()){p.destroyForcibly();try{p.waitFor(1,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException ex){Thread.currentThread().interrupt();}}
+            if(out!=null)try{Files.deleteIfExists(out);}catch(IOException ignored){}
+        }
+        return nvidiaMemory;
+    }
+    static List<Gpu> applyNvidiaMemory(List<Gpu> devices,Map<String,Long> measured){
+        List<Gpu> updated=new ArrayList<>();
+        for(Gpu g:devices){
+            String name=g.name().toLowerCase(Locale.ROOT);
+            long matches=devices.stream().filter(x->x.name().equalsIgnoreCase(g.name())).count();
+            Long vram=measured.get(name);
+            if(matches==1&&vram!=null&&vram>0&&gpuRank(g)!=3&&gpuRank(g)!=1)
+                updated.add(new Gpu(g.name(),g.type(),vram,g.driver(),g.source()+" / NVIDIA SMI"));
+            else updated.add(g);
+        }
+        return updated;
+    }
     static String overviewGpu(Map<String,String> m){return first(m.get("GPU 1"),m.get("vGPU 1")==null?NA:m.get("vGPU 1")+" (virtual/display adapter)",m.get("GPU"));}
     private static long number(Object o){return o instanceof Number n?n.longValue():-1;}
     private static List<?> objects(Object o){return o instanceof List<?> l?l:List.of();}
@@ -181,6 +241,28 @@ final class Hardware {
         }
         return values;
     }
+    private long lastNativeMemory;
+    private Map<String,String> nativeMemory=Map.of();
+    private Map<String,String> windowsNativeMemory(){
+        if(!WINDOWS)return Map.of();
+        long now=System.nanoTime();
+        if(lastNativeMemory!=0&&now-lastNativeMemory<java.util.concurrent.TimeUnit.SECONDS.toNanos(20))return nativeMemory;
+        lastNativeMemory=now;
+        String script="""
+            [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
+            $ErrorActionPreference='Stop'
+            Add-Type -AssemblyName Microsoft.VisualBasic
+            $info=New-Object Microsoft.VisualBasic.Devices.ComputerInfo
+            [Console]::WriteLine("native.total=$($info.TotalPhysicalMemory)")
+            [Console]::WriteLine("native.available=$($info.AvailablePhysicalMemory)")
+            """;
+        nativeMemory=powershellFields(script,6,"native\\.(total|available)");
+        return nativeMemory;
+    }
+    static long[] nativeMemoryPair(Map<String,String> values){
+        long total=parse(values.getOrDefault("native.total","")),available=parse(values.getOrDefault("native.available",""));
+        return validMemory(total,available)?new long[]{total,available}:new long[]{-1,-1};
+    }
     private Map<String,String> windowsMetrics(){
         if(!WINDOWS)return Map.of();
         long now=System.nanoTime();
@@ -231,6 +313,7 @@ final class Hardware {
         if(value==null||!value.endsWith("%"))return -1;
         try{double v=Double.parseDouble(value.substring(0,value.length()-1));return v>=0&&v<=100?v:-1;}catch(RuntimeException e){return -1;}
     }
+    static double processPercent(Snapshot s){return percentValue(s.sections().getOrDefault("performance",Map.of()).get("Java process CPU load"));}
     static double heapPercent(Snapshot s){return percentValue(s.sections().getOrDefault("performance",Map.of()).get("Java heap load"));}
     static Snapshot withHistory(Snapshot current,Collection<Snapshot> previous){
         List<Snapshot> samples=new ArrayList<>(previous);samples.add(current);
@@ -414,6 +497,7 @@ final class Hardware {
         Map<String,Map<String,String>> all=new LinkedHashMap<>();
         var bean=ManagementFactory.getOperatingSystemMXBean(); var ext=bean instanceof OperatingSystemMXBean x?x:null;
         var win=windowsInventory();
+        var nativeRam=windowsNativeMemory();
         var metrics=windowsMetrics();
         Object hal=desktopHardware();
         Object processor=call(hal,"getProcessor"),identifier=call(processor,"getProcessorIdentifier");
@@ -448,6 +532,10 @@ final class Hardware {
             if(total<=0)total=kibibytes(parse(metrics.getOrDefault("ram.total","")));
             long available=windowsAvailable(total,metrics);
             if(available>=0){free=available;ramSource="Windows CIM";}
+            long[] nativePair=nativeMemoryPair(nativeRam);
+            // Use total and available from the same API. A native host sample may
+            // differ from the JVM-visible sample on constrained Windows hosts.
+            if(nativePair[0]>0){total=nativePair[0];free=nativePair[1];ramSource="Windows ComputerInfo (host)";}
         }
         // On restricted Android, the JVM may report free pages, not reclaimable memory.
         // Do not label that as available or infer RAM pressure from it.
@@ -503,7 +591,10 @@ final class Hardware {
         }
         if(devices.isEmpty()&&knownDimensity700(androidModel,soc))
             devices.add(new Gpu("Arm Mali-G57 MC2","Integrated (inferred)",-1,NA,"Inferred from known SoC"));
+        boolean nvidia=devices.stream().anyMatch(g->gpuRank(g)!=3&&(g.name().toLowerCase(Locale.ROOT).contains("nvidia")||g.name().toLowerCase(Locale.ROOT).contains("geforce")));
+        if(nvidia)devices=applyNvidiaMemory(devices,nvidiaMemory());
         m.putAll(gpuFields(devices));
+        if(nvidia)put(m,"NVIDIA memory probe",nvidiaProbe);
         int i=0;
         m=section(all,"ram");
         put(m,"Total physical / visible RAM",bytes(total));
@@ -511,6 +602,10 @@ final class Hardware {
         put(m,"Used RAM",bytes(total>=0&&free>=0&&free<=total?total-free:-1));
         put(m,"RAM load",pct(ram));
         put(m,"Source",ram<0?NA:ramSource);
+        if(WINDOWS){
+            put(m,"Native memory probe",nativeMemoryPair(nativeRam)[0]>0?"Valid pair":"Unavailable / invalid pair");
+            put(m,"CIM memory probe",validMemory(total,windowsAvailable(total,metrics))?"Valid":"Unavailable / incompatible");
+        }
         m=section(all,"storage");i=0;
         int unknownDisks=0;
         for(int n=1;n<=8;n++)if(win.containsKey("disk."+n)){
