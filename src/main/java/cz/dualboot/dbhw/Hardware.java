@@ -49,13 +49,21 @@ final class Hardware {
 
     // Never initialize the optional native hardware library on Android/Termux.
     // Keep its use limited to CPU, memory, graphics and sensors on desktop hosts.
-    private static final boolean ANDROID=System.getProperty("os.name","").toLowerCase(Locale.ROOT).contains("android")
-            ||Files.isExecutable(Path.of("/system/bin/getprop"))
-            ||Files.isDirectory(Path.of("/system"))
-            ||System.getenv("TERMUX_VERSION")!=null
-            ||System.getenv("TERMUX_APP_PID")!=null
-            ||System.getProperty("java.vendor","").toLowerCase(Locale.ROOT).contains("termux")
-            ||System.getenv().getOrDefault("PREFIX","").contains("com.termux");
+    static boolean windowsPlatform(String os){return os.toLowerCase(Locale.ROOT).startsWith("windows");}
+    static boolean androidPlatform(String os,String vendor,boolean getprop,boolean termuxEnv,String prefix){
+        String name=os.toLowerCase(Locale.ROOT);
+        if(windowsPlatform(os))return false;
+        if(name.contains("android"))return true;
+        if(!name.contains("linux"))return false;
+        return getprop||termuxEnv||vendor.toLowerCase(Locale.ROOT).contains("termux")||prefix.contains("com.termux");
+    }
+    private static final String OS_NAME=System.getProperty("os.name","");
+    private static final boolean WINDOWS=windowsPlatform(OS_NAME);
+    private static final boolean ANDROID=!WINDOWS&&androidPlatform(OS_NAME,System.getProperty("java.vendor",""),
+            Files.isExecutable(Path.of("/system/bin/getprop")),
+            System.getenv("TERMUX_VERSION")!=null||System.getenv("TERMUX_APP_PID")!=null,
+            System.getenv().getOrDefault("PREFIX",""));
+    static String platformMode(){return WINDOWS?"Windows":ANDROID?"Android / Termux":"Desktop / other";}
     private Object desktopHardware;
     private boolean desktopAttempted;
     private Object desktopHardware(){
@@ -113,7 +121,7 @@ final class Hardware {
     private Map<String,Long> nvidiaMemory=Map.of();
     private String nvidiaProbe="Not applicable";
     private Map<String,Long> nvidiaMemory(){
-        if(ANDROID)return Map.of();
+        if(ANDROID){nvidiaProbe="Not applicable (Android / Termux)";return Map.of();}
         long now=System.nanoTime();
         if(lastNvidia!=0&&now-lastNvidia<java.util.concurrent.TimeUnit.MINUTES.toNanos(10))return nvidiaMemory;
         lastNvidia=now;nvidiaMemory=Map.of();nvidiaProbe="Tool not found";
@@ -207,7 +215,6 @@ final class Hardware {
         return windowsLink;
     }
 
-    private static final boolean WINDOWS=System.getProperty("os.name","").toLowerCase(Locale.ROOT).startsWith("windows");
     private final Map<String,String> windows=new LinkedHashMap<>();
     private long lastInventory,lastWindowsMetrics;
     private Map<String,String> windowsMetrics=Map.of();
@@ -539,7 +546,7 @@ final class Hardware {
         }
         // On restricted Android, the JVM may report free pages, not reclaimable memory.
         // Do not label that as available or infer RAM pressure from it.
-        if(ANDROID&&!(procTotal>0&&procAvailable>=0&&procAvailable<=procTotal&&total==procTotal))free=-1;
+        if(!WINDOWS&&ANDROID&&!(procTotal>0&&procAvailable>=0&&procAvailable<=procTotal&&total==procTotal))free=-1;
         double ram=total>0&&free>=0&&free<=total?100.0*(total-free)/total:-1;
         var m=section(all,"cpu");
         String cpuinfo=read("/proc/cpuinfo");

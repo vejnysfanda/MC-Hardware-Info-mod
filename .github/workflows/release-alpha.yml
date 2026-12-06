@@ -1,4 +1,4 @@
-name: Publish DBHW alpha 0.1.0-alpha.6
+name: Publish DBHW alpha 0.1.0-alpha.6.1
 on:
   push:
     branches: [main]
@@ -7,10 +7,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: dbhw-release-0.1.0-alpha.6
+  group: dbhw-release-0.1.0-alpha.6.1
   cancel-in-progress: false
 env:
-  TAG: v0.1.0-alpha.6
+  TAG: v0.1.0-alpha.6.1
 jobs:
   build:
     if: github.ref == 'refs/heads/main'
@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: grep -qx 'version=0.1.0-alpha.6' gradle.properties
+      - run: grep -qx 'version=0.1.0-alpha.6.1' gradle.properties
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -73,8 +73,7 @@ jobs:
             fi
             gh release create "$TAG" release-assets/*.jar --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "DBHW 0.1.0-alpha.6 | Fabric 26.2 | The RAM Strikes Back" \
-              --notes "Independent Windows host RAM probe, optional NVIDIA SMI framebuffer memory query, improved probe diagnostics and timestamped HTML graphs including Java process CPU. Android Linux version label unchanged. No network identifiers queried or extra ports opened. Private OP report links remain deferred. Fabric 26.2, Java 25. Linux and Windows smoke checks gate publication; actual device tests still required. Replace old JAR and preserve configuration."
+              --title "DBHW 0.1.0-alpha.6.1 | Fabric 26.2 | Platform detection hotfix" \
+              --notes "Hotfix: Windows takes precedence over Android detection; valid Windows RAM is no longer discarded by Android restrictions, and NVIDIA SMI is no longer skipped for that reason. Added collector mode diagnostics and platform regression tests. No new port or network identifiers. Actual Windows and Android device testing still required. Preserve your config."
           fi
 
-# Retry alpha 5 publication after removing duplicated Java source tail.

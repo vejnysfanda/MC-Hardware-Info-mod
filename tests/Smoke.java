@@ -23,6 +23,13 @@ public class Smoke {
   if(!Hardware.overviewGpu(Hardware.gpuFields(List.of(new Hardware.Gpu("Meta Virtual Monitor","Virtual / display adapter",-1,"N/A","CIM")))).contains("virtual/display"))throw new AssertionError("virtual only");
   if(Hardware.cpuListCount("0-3,6,8-9")!=7||Hardware.cpuListCount("0-3,2-5")!=6||Hardware.cpuListCount("broken")!=-1)throw new AssertionError("CPU list");
   if(Hardware.windowsAvailable(10000,Map.of("ram.available","5000"))!=5000||Hardware.windowsAvailable(10000,Map.of("ram.available","10001"))!=-1||Hardware.windowsAvailable(1048576,Map.of("ram.total","1024","ram.free","512"))!=524288)throw new AssertionError("Windows available memory");
+  if(Hardware.androidPlatform("Windows 11","Termux",true,true,"com.termux"))throw new AssertionError("Windows must never enter Android collector");
+  if(Hardware.androidPlatform("Mac OS X","Oracle",true,true,"com.termux"))throw new AssertionError("non-Linux desktop must not enter Android collector");
+  if(!Hardware.androidPlatform("Linux","Termux",false,false,""))throw new AssertionError("Termux vendor");
+  if(!Hardware.androidPlatform("Linux","Oracle",true,false,""))throw new AssertionError("Android getprop");
+  if(!Hardware.androidPlatform("Android","Oracle",false,false,""))throw new AssertionError("Android OS");
+  if(Hardware.androidPlatform("Linux","Oracle",false,false,""))throw new AssertionError("ordinary Linux");
+  if(Hardware.windowsPlatform(System.getProperty("os.name",""))&&!Hardware.platformMode().equals("Windows"))throw new AssertionError("Windows collector mode");
   var nativePair=Hardware.nativeMemoryPair(Map.of("native.total","34359738368","native.available","8589934592"));
   if(nativePair[0]!=34359738368L||nativePair[1]!=8589934592L)throw new AssertionError("Windows native RAM pair");
   if(Hardware.nativeMemoryPair(Map.of("native.total","1","native.available","2"))[0]!=-1)throw new AssertionError("invalid native RAM pair");
