@@ -57,7 +57,7 @@ public final class DBHW implements ModInitializer {
         if(key.equals("help")){header(s,"DBHW commands");if(allowed(s,"overview"))send(s,"/hw - overview");for(String cmd:COMMANDS)if(allowed(s,cmd))send(s,"/hw "+cmd);return 1;}
         if(key.equals("reload")){try{Config next=Config.load(DIR.resolve("config.properties"));Config old=config;config=next;publicActive=false;var w=worker;if(w!=null)w.execute(()->{try{publicActive=false;if(old.publish)Files.deleteIfExists(Report.publicFile(old));}catch(Exception e){LOG.warn("Could not remove previous public report",e);}});send(s,"DBHW configuration reloaded. Run /hw html again to publish.");return 1;}catch(Exception e){s.sendFailure(Component.literal("DBHW reload failed; previous settings retained."));LOG.warn("DBHW reload failed",e);return 0;}}
         if(key.equals("html"))return html(s);
-        if(key.equals("version")){header(s,"HW Info / VERSION");line(s,"Version",FabricLoader.getInstance().getModContainer("dbhw").map(m->m.getMetadata().getVersion().getFriendlyString()).orElse("0.1.0-alpha.6.1"));line(s,"Minecraft target","26.2");line(s,"Platform",System.getProperty("os.name")+" / "+System.getProperty("os.arch"));return 1;}
+        if(key.equals("version")){header(s,"HW Info / VERSION");line(s,"Version",FabricLoader.getInstance().getModContainer("dbhw").map(m->m.getMetadata().getVersion().getFriendlyString()).orElse("0.1.0-alpha.7"));line(s,"Minecraft target","26.2");line(s,"Platform",System.getProperty("os.name")+" / "+System.getProperty("os.arch"));return 1;}
         Hardware.Snapshot snap=snapshot;if(snap==null){send(s,"DBHW is collecting its first hardware sample. Try again shortly.");return 0;}
         header(s,config.name+" / "+key.toUpperCase(Locale.ROOT));
         if(key.equals("overview")){for(String k:List.of("device","cpu","gpu","ram","os","performance")){if(!allowed(s,k))continue;var m=snap.sections().get(k);switch(k){case "device"->line(s,"Device",m.getOrDefault("Model",Hardware.NA));case "cpu"->line(s,"CPU",m.getOrDefault("Model",Hardware.NA));case "gpu"->line(s,"GPU",Hardware.overviewGpu(m));case "ram"->line(s,"RAM",m.getOrDefault("Total physical / visible RAM",Hardware.NA));case "os"->line(s,"OS",m.getOrDefault("Operating system",Hardware.NA));case "performance"->{line(s,"TPS",Hardware.dec(snap.tps(),""));line(s,"MSPT",Hardware.dec(snap.mspt()," ms"));}}}}
@@ -72,6 +72,9 @@ public final class DBHW implements ModInitializer {
             }
             String nv=snap.sections().get("gpu").get("NVIDIA memory probe");if(nv!=null)line(s,"NVIDIA memory probe",nv);
             line(s,"Termux battery API enabled",Boolean.toString(config.termuxBatteryApi));
+            line(s,"Battery source",snap.sections().get("battery").getOrDefault("Battery source","Unavailable"));
+            line(s,"CPU temperature source",snap.sections().get("temp").getOrDefault("CPU temperature source","Unavailable"));
+            line(s,"Device uptime source",snap.sections().get("uptime").getOrDefault("Device uptime source","Unavailable"));
             line(s,"Sampling interval",config.interval+" s");
             int missing=0;
             for(var section:snap.sections().entrySet())for(var value:section.getValue().entrySet())if(value.getValue().equals(Hardware.NA)){

@@ -2,7 +2,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE) [![Alpha release](https://img.shields.io/github/v/release/vejnysfanda/MC-Hardware-Info-mod?include_prereleases)](https://github.com/vejnysfanda/MC-Hardware-Info-mod/releases) [![Modrinth](https://img.shields.io/badge/Modrinth-HW%20Info-1BD96A?logo=modrinth&logoColor=white)](https://modrinth.com/mod/hw-info)
 
-**0.1.0-alpha.6.1 · Fabric · Minecraft Java 26.2 · dedicated server**
+**0.1.0-alpha.7 · Fabric · Minecraft Java 26.2 · dedicated server**
 
 Server-side hardware diagnostics. Players do not need a mod. Reads the server's visible hardware, not the client's. No external telemetry and no new listening port.
 
@@ -21,7 +21,7 @@ Project page: [HW Info on Modrinth](https://modrinth.com/mod/hw-info) · [GitHub
 
 ### GitHub Actions (recommended)
 1. Open **Actions → Build DBHW → Run workflow** (pushes also trigger the workflow).
-2. Once green, download artifact `DBHW-Fabric-26.2`, extract it, and use `dualboot-hardware-info-0.1.0-alpha.6.1.jar` (not the `-sources.jar`).
+2. Once green, download artifact `DBHW-Fabric-26.2`, extract it, and use `dualboot-hardware-info-0.1.0-alpha.7.jar` (not the `-sources.jar`).
 3. Stop your Minecraft 26.2 Fabric server, put the JAR in `mods/`, keep Fabric API installed, start the server. Use Java 25.
 4. Run `/hw`, `/hw CPU`, `/hw help` and (as operator) `/hw all`, `/hw html`.
 
@@ -29,6 +29,14 @@ Project page: [HW Info on Modrinth](https://modrinth.com/mod/hw-info) · [GitHub
 Install JDK 25 and Gradle 9.5.1, then in the project directory run `gradle build`. Output in `build/libs/`. Gradle wrapper is not bundled; optionally generate it with `gradle wrapper --gradle-version 9.5.1`. Build requires network access to Minecraft/Fabric/Maven repositories.
 
 Versions: Minecraft 26.2, Fabric Loader 0.19.3, Fabric API 0.155.2+26.2, Loom 1.17.2, Gradle 9.5.1. DBHW optionally reuses Minecraft's bundled OSHI for selected desktop CPU, memory, GPU and temperature queries; no additional native library is bundled. DBHW never initializes OSHI on Android/Termux. JVM metrics, Linux/Android `/proc`, selected `/sys` files, Android `getprop` and bounded local Windows CIM queries provide fallbacks. Network type is detected separately and never via OSHI. Minecraft and other mods may make their own queries.
+
+## Changes in alpha 7 – The Potato Upgrade
+
+- Three new HTML history graphs: first reported battery charge and temperature, and CPU temperature. They reuse the existing 60 in-memory timestamped samples; missing values are gaps, not zero. Cached battery readings can repeat. The graphs are visible in private reports and only when their respective battery/temp section is enabled in public reports.
+- Device uptime: validated /proc/uptime, /proc/stat boot-time fallback, and a bounded Android-only /system/bin/uptime -s fallback if available. Boot-time calculations are wall-clock estimates; failure remains N/A. No permissions are bypassed.
+- CPU temperature, battery and device uptime source labels in their sections and operator debug output. Missing sensors are reported explicitly.
+- Existing configuration, optional Termux battery API, network privacy and Squaremap integration are unchanged. No new port, network identifier queries or companion app.
+- Alpha 6.1 passed Windows 11 x64 and Android ARM64 device testing; Alpha 7 requires fresh runtime tests. The private operator report link remains deferred.
 
 ## Changes in alpha 6.1 – Platform detection hotfix
 

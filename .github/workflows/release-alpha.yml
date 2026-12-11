@@ -1,4 +1,4 @@
-name: Publish DBHW alpha 0.1.0-alpha.6.1
+name: Publish DBHW alpha 0.1.0-alpha.7
 on:
   push:
     branches: [main]
@@ -7,10 +7,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: dbhw-release-0.1.0-alpha.6.1
+  group: dbhw-release-0.1.0-alpha.7
   cancel-in-progress: false
 env:
-  TAG: v0.1.0-alpha.6.1
+  TAG: v0.1.0-alpha.7
 jobs:
   build:
     if: github.ref == 'refs/heads/main'
@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: grep -qx 'version=0.1.0-alpha.6.1' gradle.properties
+      - run: grep -qx 'version=0.1.0-alpha.7' gradle.properties
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -73,7 +73,7 @@ jobs:
             fi
             gh release create "$TAG" release-assets/*.jar --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "DBHW 0.1.0-alpha.6.1 | Fabric 26.2 | Platform detection hotfix" \
-              --notes "Hotfix: Windows takes precedence over Android detection; valid Windows RAM is no longer discarded by Android restrictions, and NVIDIA SMI is no longer skipped for that reason. Added collector mode diagnostics and platform regression tests. No new port or network identifiers. Actual Windows and Android device testing still required. Preserve your config."
+              --title "DBHW 0.1.0-alpha.7 | Fabric 26.2 | The Potato Upgrade" \
+              --notes "Battery charge, battery temperature and CPU temperature history with section-based public permissions. Validated device uptime and bounded Android fallback. Improved sensor source diagnostics and regression tests. No configuration migration, network identifiers or additional ports. Device tests still required. Preserve your config."
           fi
 

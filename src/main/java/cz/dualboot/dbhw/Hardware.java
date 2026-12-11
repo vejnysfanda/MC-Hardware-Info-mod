@@ -322,6 +322,44 @@ final class Hardware {
     }
     static double processPercent(Snapshot s){return percentValue(s.sections().getOrDefault("performance",Map.of()).get("Java process CPU load"));}
     static double heapPercent(Snapshot s){return percentValue(s.sections().getOrDefault("performance",Map.of()).get("Java heap load"));}
+    static double temperatureValue(String value,double limit){
+        if(value==null||!value.endsWith(" °C"))return -1;
+        try{double v=Double.parseDouble(value.substring(0,value.length()-3));return Double.isFinite(v)&&v>=0&&v<limit?v:-1;}
+        catch(NumberFormatException e){return -1;}
+    }
+    static double batteryPercent(Snapshot s){return percentValue(s.sections().getOrDefault("battery",Map.of()).get("Battery 1"));}
+    static double batteryTemperature(Snapshot s){return temperatureValue(s.sections().getOrDefault("battery",Map.of()).get("Temperature 1"),100);}
+    static double cpuTemperature(Snapshot s){return temperatureValue(s.sections().getOrDefault("temp",Map.of()).get("CPU temperature"),200);}
+    static long procUptime(String value){
+        try{double v=Double.parseDouble(value.trim().split("\\s+")[0]);return Double.isFinite(v)&&v>=0&&v<Long.MAX_VALUE?(long)v:-1;}
+        catch(RuntimeException e){return -1;}
+    }
+    static long elapsedSinceBoot(long now,long boot){return boot>0&&boot<=now?now-boot:-1;}
+    static long bootTimeUptime(String value,long now){
+        try{
+            var t=java.time.LocalDateTime.parse(value.trim(),java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss",Locale.ROOT).withResolverStyle(java.time.format.ResolverStyle.STRICT));
+            return elapsedSinceBoot(now,t.toEpochSecond(java.time.ZoneOffset.UTC));
+        }catch(RuntimeException e){return -1;}
+    }
+    private long androidUptime(){
+        if(!ANDROID)return -1;
+        Process p=null;Path out=null;
+        try{
+            Path exe=Path.of("/system/bin/uptime");
+            if(!Files.isExecutable(exe))return -1;
+            out=Files.createTempFile("dbhw-uptime-",".txt");
+            ProcessBuilder pb=new ProcessBuilder(exe.toString(),"-s").redirectOutput(out.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
+            pb.environment().put("TZ","UTC");pb.environment().put("LC_ALL","C");
+            p=pb.start();
+            if(p.waitFor(1,java.util.concurrent.TimeUnit.SECONDS)&&p.exitValue()==0)return bootTimeUptime(read(out.toString()),Instant.now().getEpochSecond());
+        }catch(InterruptedException e){Thread.currentThread().interrupt();}
+        catch(IOException|RuntimeException ignored){}
+        finally{
+            if(p!=null&&p.isAlive())p.destroyForcibly();
+            if(out!=null)try{Files.deleteIfExists(out);}catch(IOException ignored){}
+        }
+        return -1;
+    }
     static Snapshot withHistory(Snapshot current,Collection<Snapshot> previous){
         List<Snapshot> samples=new ArrayList<>(previous);samples.add(current);
         Map<String,Map<String,String>> sections=new LinkedHashMap<>(current.sections());
@@ -650,7 +688,7 @@ final class Hardware {
         double heapLoad=rt.maxMemory()>0?100.0*(rt.totalMemory()-rt.freeMemory())/rt.maxMemory():-1;
         m=section(all,"network");
         put(m,"Connection type",WINDOWS?windowsLinkType():linuxLinkType(Path.of("/sys/class/net")));
-        m=section(all,"temp");i=0;boolean cpuSensor=false;
+        m=section(all,"temp");i=0;boolean cpuSensor=false;String cpuTempSource="Unavailable";
         for(Path p:paths("/sys/class/thermal")){
             if(!p.getFileName().toString().startsWith("thermal_zone"))continue;
             long v=parse(read(p+"/temp"));String type=read(p+"/type");
@@ -658,7 +696,7 @@ final class Hardware {
                 put(m,"Sensor "+(++i)+" ("+first(type)+")",dec(v/1000.0," °C"));
                 String label=type.toLowerCase(Locale.ROOT);
                 if(!cpuSensor&&(label.contains("cpu")||label.contains("x86_pkg"))){
-                    put(m,"CPU temperature",dec(v/1000.0," °C"));cpuSensor=true;
+                    put(m,"CPU temperature",dec(v/1000.0," °C"));cpuSensor=true;cpuTempSource="Linux thermal zone";
                 }
             }
         }
@@ -666,14 +704,25 @@ final class Hardware {
             String chip=read(p+"/name").toLowerCase(Locale.ROOT);
             if(!Set.of("coretemp","k10temp","zenpower","cpu_thermal").contains(chip))continue;
             long v=parse(read(p+"/temp1_input"));
-            if(v>0&&v<200000){put(m,"CPU temperature",dec(v/1000.0," °C"));cpuSensor=true;break;}
+            if(v>0&&v<200000){put(m,"CPU temperature",dec(v/1000.0," °C"));cpuSensor=true;cpuTempSource="Linux hwmon";break;}
         }
-        if(!cpuSensor){double temp=dbl(call(call(hal,"getSensors"),"getCpuTemperature"));put(m,"CPU temperature",temp>0&&temp<200?dec(temp," °C"):NA);}
+        if(!cpuSensor){double temp=dbl(call(call(hal,"getSensors"),"getCpuTemperature"));put(m,"CPU temperature",temp>0&&temp<200?dec(temp," °C"):NA);if(temp>0&&temp<200)cpuTempSource="Desktop OSHI";}
+        put(m,"CPU temperature source",cpuTempSource);
         m=section(all,"uptime");
-        long up=-1,boot=parse(win.getOrDefault("os.boot",""));
-        if(boot>0)up=Math.max(0,Instant.now().getEpochSecond()-boot);
-        else try{up=(long)Double.parseDouble(read("/proc/uptime").split("\\s+")[0]);}catch(RuntimeException ignored){}
-        put(m,"Device uptime",duration(up));put(m,"Minecraft server uptime",duration(serverUptime));
+        long now=Instant.now().getEpochSecond(),up=-1;
+        String uptimeSource="Unavailable";
+        if(WINDOWS){up=elapsedSinceBoot(now,parse(win.getOrDefault("os.boot","")));if(up>=0)uptimeSource="Windows CIM boot time";}
+        else{
+            up=procUptime(read("/proc/uptime"));
+            if(up>=0)uptimeSource="/proc/uptime";
+            if(up<0){
+                String boot=read("/proc/stat").lines().filter(line->line.startsWith("btime ")).findFirst().orElse("");
+                up=elapsedSinceBoot(now,parse(boot.startsWith("btime ")?boot.substring(6):""));
+                if(up>=0)uptimeSource="/proc/stat boot time (wall-clock estimate)";
+            }
+            if(up<0&&ANDROID){up=androidUptime();if(up>=0)uptimeSource="Android uptime -s (wall-clock estimate)";}
+        }
+        put(m,"Device uptime",duration(up));put(m,"Device uptime source",uptimeSource);put(m,"Minecraft server uptime",duration(serverUptime));
         put(m,"Java process uptime",duration(ManagementFactory.getRuntimeMXBean().getUptime()/1000));
         m=section(all,"performance");put(m,"TPS (measured)",dec(tps,""));
         put(m,"MSPT (server average)",dec(mspt," ms"));put(m,"System CPU load",pct(cpu));put(m,"Java process CPU load",pct(processCpu));put(m,"RAM load",pct(ram));put(m,"Java heap load",pct(heapLoad));
@@ -704,6 +753,7 @@ final class Hardware {
             }
         }
         if(i==0)put(m,"Battery",NA);
+        if(!m.containsKey("Battery source"))put(m,"Battery source",i==0?"Unavailable":WINDOWS?"Windows CIM":"Linux sysfs");
         Map<String,Map<String,String>> frozen=new LinkedHashMap<>();all.forEach((k,v)->frozen.put(k,Collections.unmodifiableMap(v)));return new Snapshot(Instant.now(),Collections.unmodifiableMap(frozen),cpu,ram,tps,mspt);
     }
 }

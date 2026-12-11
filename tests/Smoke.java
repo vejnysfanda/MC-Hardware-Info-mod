@@ -37,9 +37,25 @@ public class Smoke {
   if(nv.size()!=1||!Objects.equals(nv.get("nvidia geforce rtx 3050 laptop gpu"),4294967296L))throw new AssertionError("NVIDIA memory parse / ambiguity");
   var upgraded=Hardware.applyNvidiaMemory(List.of(new Hardware.Gpu("NVIDIA GeForce RTX 3050 Laptop GPU","Dedicated (inferred)",-1,"N/A","CIM")),nv);
   if(upgraded.get(0).vram()!=4294967296L)throw new AssertionError("NVIDIA exact model match");
+  if(Hardware.procUptime("123.45 66.0")!=123||Hardware.procUptime("NaN")!=-1||Hardware.procUptime("Infinity")!=-1||Hardware.procUptime("-1")!=-1||Hardware.procUptime("")!=-1)throw new AssertionError("uptime validation");
+  if(Hardware.elapsedSinceBoot(100,50)!=50||Hardware.elapsedSinceBoot(100,101)!=-1||Hardware.elapsedSinceBoot(100,0)!=-1)throw new AssertionError("boot time range");
+  if(Hardware.bootTimeUptime("2026-01-01 00:00:00",1767225660L)!=60||Hardware.bootTimeUptime("2026-02-30 00:00:00",Long.MAX_VALUE)!=-1||Hardware.bootTimeUptime("garbage",1767225660L)!=-1)throw new AssertionError("Android uptime date parser");
+  var sensors=new Hardware.Snapshot(java.time.Instant.EPOCH,Map.of("battery",Map.of("Battery 1","97.0%","Temperature 1","24.80 °C"),"temp",Map.of("CPU temperature","42.50 °C")),0,0,20,10);
+  if(Hardware.batteryPercent(sensors)!=97||Hardware.batteryTemperature(sensors)!=24.8||Hardware.cpuTemperature(sensors)!=42.5||Hardware.temperatureValue("NaN °C",100)!=-1||Hardware.temperatureValue("999 °C",100)!=-1||Hardware.temperatureValue("N/A",100)!=-1||Hardware.temperatureValue("0.00 °C",100)!=0)throw new AssertionError("sensor history values");
   var h=new Hardware();var s=h.collect(20,12.5,60);if(!s.sections().keySet().containsAll(Hardware.SECTIONS))throw new AssertionError("missing section");
   var p=new Properties();p.setProperty("serverName","<script>alert(1)</script>");var c=new Config(p);String privateHtml=Report.render(s,c,false),publicHtml=Report.render(s,c,true);
   if(!privateHtml.contains("TPS history")||!privateHtml.contains("MSPT history")||!privateHtml.contains("Java heap history")||!privateHtml.contains("Java process CPU history"))throw new AssertionError("new trends");
+  for(String title:List.of("Battery 1 charge history","Battery 1 temperature history","CPU temperature history")){
+      if(!privateHtml.contains(title)||publicHtml.contains(title))throw new AssertionError("sensor trend privacy: "+title);
+  }
+  var sensorConfig=new Properties();sensorConfig.setProperty("publicSections","battery");
+  String batteryHtml=Report.render(sensors,new Config(sensorConfig),true,List.of(sensors,sensors));
+  if(!batteryHtml.contains("Battery 1 charge history")||!batteryHtml.contains("Battery 1 temperature history")||batteryHtml.contains("CPU temperature history")||!batteryHtml.contains("2 valid samples"))throw new AssertionError("battery trend permission and values");
+  sensorConfig.setProperty("publicSections","temp");
+  String cpuHtml=Report.render(sensors,new Config(sensorConfig),true,List.of(sensors));
+  if(!cpuHtml.contains("CPU temperature history")||cpuHtml.contains("Battery 1 charge history")||cpuHtml.contains("Battery 1 temperature history"))throw new AssertionError("CPU temperature trend permission");
+  var absent=new Hardware.Snapshot(java.time.Instant.EPOCH,Map.of(),-1,-1,-1,-1);
+  if(!Report.render(absent,new Config(sensorConfig),true,List.of(absent)).contains("No valid samples / sensor unavailable"))throw new AssertionError("missing samples are not zero");
   var rolling=Hardware.withHistory(s,List.of(s));
   if(!rolling.sections().get("performance").get("TPS sampled avg (up to 1 min)").equals("20.00"))throw new AssertionError("rolling samples");
   if(privateHtml.contains("<script>")||!privateHtml.contains("&lt;script&gt;"))throw new AssertionError("escaping");
